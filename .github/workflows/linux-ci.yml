@@ -80,7 +80,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: PlanMeter-linux-x64
-          path: artifacts/
+          path: |
+            artifacts/linux-x64/
+            artifacts/PlanMeter-linux-x64.zip
+            artifacts/previews/
+
+      - name: Upload Debian installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlanMeter-Debian-amd64
+          path: artifacts/planmeter_*_amd64.deb
+          if-no-files-found: error
       - name: Attach Linux package after Windows release exists
         if: startsWith(github.ref, 'refs/tags/v')
         env:

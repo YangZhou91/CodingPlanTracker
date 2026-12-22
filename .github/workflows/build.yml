@@ -55,9 +55,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PlanMeter
-          path: |
-            artifacts/PlanMeter.App.exe
-            artifacts/PlanMeter-Setup.exe
+          path: artifacts/PlanMeter.App.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlanMeter-Windows-Setup
+          path: artifacts/PlanMeter-Setup.exe
+          if-no-files-found: error
 
       - name: Copy release asset
         if: startsWith(github.ref, 'refs/tags/v')
