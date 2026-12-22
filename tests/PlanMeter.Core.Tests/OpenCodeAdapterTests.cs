@@ -67,7 +67,8 @@ public sealed class OpenCodeAdapterTests
         adapter.ReLoginGuidance.Should().BeNull("KEY family uses ConsoleUrl (D-16)");
         adapter.ManualOnlyFetch.Should().BeFalse("OpenCode GO polls on the standard schedule");
         adapter.SupportsOAuthLogin.Should().BeFalse("no OAuth login flow for OpenCode GO");
-        adapter.Detect().Should().Be(File.Exists(DpapiKeyStore.ForProvider(new ProviderId("opencode")).BlobPath),
+        // The legacy DPAPI detect pin applies on Windows; Linux keyring behavior is tested with synthetic storage.
+        if (OperatingSystem.IsWindows()) adapter.Detect().Should().Be(File.Exists(DpapiKeyStore.ForProvider(new ProviderId("opencode")).BlobPath),
             "Detect() is a read-only File.Exists probe of the DPAPI blob path — identical to ZaiAdapter (D-10)");
     }
 

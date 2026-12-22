@@ -28,7 +28,7 @@ namespace PlanMeter.Core.Tests;
 /// </remarks>
 public sealed class DpapiKeyStoreTests
 {
-    [Fact]
+    [WindowsFact]
     public void Round_trip_recovers_the_original_key()
     {
         using var temp = TempDir.Create();
@@ -41,7 +41,7 @@ public sealed class DpapiKeyStoreTests
             "DPAPI round-trip with CurrentUser scope + PlanMeter::Zai::v1 entropy recovers the key");
     }
 
-    [Fact]
+    [WindowsFact]
     public void Round_trip_handles_long_realistic_keys()
     {
         using var temp = TempDir.Create();
@@ -64,7 +64,7 @@ public sealed class DpapiKeyStoreTests
         result.Should().BeNull();
     }
 
-    [Fact]
+    [WindowsFact]
     public void Corrupted_blob_returns_null_not_throws()
     {
         // SEC-04/round-trip truth — a CryptographicException under Unprotect is swallowed
@@ -119,7 +119,7 @@ public sealed class DpapiKeyStoreTests
             "DPAPI blob must NOT live under %APPDATA% — that path roams via OneDrive sync (Pitfall 8)");
     }
 
-    [Fact]
+    [WindowsFact]
     public void Clear_is_idempotent()
     {
         using var temp = TempDir.Create();
@@ -137,7 +137,7 @@ public sealed class DpapiKeyStoreTests
         clearAgain.Should().NotThrow();
     }
 
-    [Fact]
+    [WindowsFact]
     public void Protect_creates_parent_directory_when_missing()
     {
         using var temp = TempDir.Create();
@@ -150,7 +150,7 @@ public sealed class DpapiKeyStoreTests
         store.ReadFresh().Should().Be("k");
     }
 
-    [Fact]
+    [WindowsFact]
     public void ForProvider_zai_reproduces_the_frozen_values_and_round_trips_a_legacy_blob()
     {
         // D-07 frozen pin (the phase's one-way door): ForProvider("zai") MUST resolve the
@@ -185,7 +185,7 @@ public sealed class DpapiKeyStoreTests
             "a blob written through the ForProvider('zai') entropy must decrypt through the legacy ctor — the reverse round-trip");
     }
 
-    [Fact]
+    [WindowsFact]
     public void Per_provider_stores_are_independent_with_different_blobs_and_entropy()
     {
         // D-07: ForProvider derives per-provider blob paths ({id}.key.bin) + entropy, so

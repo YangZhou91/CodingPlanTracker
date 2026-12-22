@@ -40,7 +40,7 @@ namespace PlanMeter.Core.Credentials;
 /// The existing <see cref="ReadFreshAsync"/> already matches the interface exactly —
 /// no body change, only the declaration.
 /// </remarks>
-public class DpapiKeyStore : ICredentialSource
+public class DpapiKeyStore : ICredentialStore
 {
     /// <summary>
     /// App-specific DPAPI entropy. Changing this value invalidates every previously-stored
@@ -132,6 +132,9 @@ public class DpapiKeyStore : ICredentialSource
     /// D-04 Save handler's defensive assertion (401-rejected key → blob must NOT exist).
     /// </summary>
     public bool BlobPathExists() => File.Exists(_blobPath);
+
+    public bool IsAvailable => OperatingSystem.IsWindows();
+    public bool Exists() => BlobPathExists();
 
     /// <summary>
     /// DPAPI-encrypt the key and write it to <see cref="BlobPath"/>. Creates the parent

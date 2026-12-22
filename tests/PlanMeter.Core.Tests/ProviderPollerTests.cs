@@ -868,23 +868,9 @@ public sealed class ProviderPollerTests
         }
     }
 
-    private sealed class TempKeyStore : DpapiKeyStore, IDisposable
+    private sealed class TempKeyStore : MemoryCredentialStore
     {
-        private readonly string _tempDir;
-        private TempKeyStore(string blobPath, string tempDir) : base(blobPath) { _tempDir = tempDir; }
-
-        public static TempKeyStore Create()
-        {
-            string tempDir = Path.Combine(Path.GetTempPath(), "planmeter-poller-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-            string blobPath = Path.Combine(tempDir, "zai.key.bin");
-            return new TempKeyStore(blobPath, tempDir);
-        }
-
-        public void Dispose()
-        {
-            try { Directory.Delete(_tempDir, recursive: true); } catch { /* best-effort */ }
-        }
+        public static TempKeyStore Create() => new();
     }
 
     /// <summary>

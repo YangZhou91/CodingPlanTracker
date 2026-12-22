@@ -245,7 +245,8 @@ public sealed class MinimaxAdapterTests
         adapter.QualifierText.Should().BeNull();
         adapter.UnsupportedReason.Should().BeNull();
         adapter.FloorReason.Should().BeNull();
-        adapter.Detect().Should().Be(
+        // The legacy DPAPI detect pin applies on Windows; Linux keyring behavior is tested with synthetic storage.
+        if (OperatingSystem.IsWindows()) adapter.Detect().Should().Be(
             File.Exists(PlanMeter.Core.Credentials.DpapiKeyStore.ForProvider("minimax").BlobPath),
             "Detect() is a read-only File.Exists probe of the DPAPI blob path (SEC-01)");
     }
