@@ -66,6 +66,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
     /// <summary>True once a terminal auth failure occurred — the "Please re-login" state (GROK-05).</summary>
     internal bool ReAuthRequired { get; private set; }
+    public bool LastPersistenceSucceeded { get; private set; }
 
     /// <summary>Whether a DPAPI blob exists (blob-existence Detect signal, D-07).</summary>
     public bool HasStoredToken => _store.Exists();
@@ -99,7 +100,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
         _cache = blob;
         ReAuthRequired = false;
-        Persist(blob);
+        LastPersistenceSucceeded = Persist(blob);
         return Task.CompletedTask;
     }
 
@@ -177,6 +178,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
         _cache = null;
         ReAuthRequired = false;
+        LastPersistenceSucceeded = false;
     }
 
     /// <summary>
@@ -299,7 +301,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
             };
 
             _cache = updated;
-            Persist(updated);
+            LastPersistenceSucceeded = Persist(updated);
             return accessToken;
         }
 
@@ -311,21 +313,23 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     private static string? DegradeToCached(TokenBlob cache) =>
         string.IsNullOrEmpty(cache.AccessToken) ? null : cache.AccessToken;
 
-    private void Persist(TokenBlob blob)
+    private bool Persist(TokenBlob blob)
     {
         if (!_store.IsAvailable)
         {
-            return;
+            return false;
         }
 
         try
         {
             _store.Protect(JsonSerializer.Serialize(blob, BlobJsonOptions));
+            return true;
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException)
         {
             // Never throw on IO/DPAPI failure — the in-memory cache serves this session;
-            // the next process start degrades honestly to no blob (re-login).
+            // the next process start may require re-login; the UI must not claim durability.
+            return false;
         }
     }
 
