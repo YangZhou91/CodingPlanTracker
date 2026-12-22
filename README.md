@@ -54,3 +54,23 @@ Pushing a git tag matching `v*` publishes a GitHub Release with `PlanMeter.exe` 
 ## Privacy
 
 PlanMeter never phones home. Manual keys live under `%LOCALAPPDATA%\PlanMeter\credentials\` as DPAPI blobs. Codex credentials are read from the local Codex CLI file and are never written back.
+
+## Linux desktop (development)
+
+The Linux host is a separate Avalonia desktop app sharing `PlanMeter.Core`. The existing Windows WPF host and DPAPI credential files are unchanged. On Debian/Ubuntu install `libsecret-tools` and run inside a desktop session with an unlocked Secret Service keyring (for example GNOME Keyring or a compatible service). For .NET 8 development:
+
+```bash
+dotnet build src/PlanMeter.Linux
+dotnet test tests/PlanMeter.Core.Tests --filter 'Category!=Dogfood&Category!=LinuxNative'
+dotnet run --project src/PlanMeter.Linux -- --headless-smoke --preview-dir artifacts/previews
+dotnet run --project src/PlanMeter.Linux -- --mock  # native desktop fixture; no real auth/network
+dotnet run --project src/PlanMeter.Linux           # actual providers and local OS keyring
+```
+
+The native Linux window provides enabled-provider controls, quota and reset time, manual refresh, credential validation, Grok device authorization, polling interval, theme and proxy settings. Mock mode is explicitly labeled; it never reads real accounts or writes configuration. Linux manual keys and PlanMeter-owned tokens use Secret Service under the current desktop session; no insecure file fallback. If an OS keyring is unavailable, credential operations fail rather than saving plaintext. The Codex credential source stays read-only. Linux starts without assuming a local Clash proxy; configure it explicitly if needed.
+
+Use the Linux Actions lane for native Xvfb smoke and packaging; Windows-native DPAPI/COM tests are explicitly skipped only outside Windows. Fullscreen auto-hide and desktop autostart parity are not yet provided on Linux; compositor topmost behavior can vary. Native live authorization and real keyring environments must be verified separately from the mock preview.
+
+```bash
+dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
+```
