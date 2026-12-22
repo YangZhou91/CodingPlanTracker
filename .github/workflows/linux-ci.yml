@@ -4,11 +4,12 @@ on:
     branches: [master]
   push:
     branches: [master]
+    tags: ["v*"]
 jobs:
   verify-linux:
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
     steps:
@@ -17,9 +18,9 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - name: Install desktop smoke prerequisites
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libsecret-tools gnome-keyring dbus-x11
+        run: sudo apt-get update && sudo apt-get install -y xvfb xauth libsecret-tools gnome-keyring dbus-x11 zip
       - name: Core tests (no live providers)
-        run: dotnet test tests/PlanMeter.Core.Tests -c Release --filter 'Category!=Dogfood&Category!=LinuxNative'
+        run: dotnet test tests/PlanMeter.Core.Tests -c Release --filter 'Category!=Dogfood&Category!=LinuxNative&Category!=LinuxUpdatePackage'
       - name: Native Secret Service (isolated synthetic keyring)
         shell: bash
         run: |
@@ -38,9 +39,29 @@ jobs:
       - name: Native Linux desktop smoke (isolated Xvfb, synthetic data)
         run: xvfb-run -a dotnet run --project src/PlanMeter.Linux -c Release --no-build -- --smoke
       - name: Publish Linux desktop
-        run: dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
+        shell: bash
+        run: |
+          version="0.1.0"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          fi
+          dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -p:Version="$version" -o artifacts/linux-x64
+          printf '%s\n' "$version" > artifacts/linux-x64/planmeter-version.txt
+          (cd artifacts/linux-x64 && zip -q -r ../PlanMeter-linux-x64.zip .)
+          echo "PLANMETER_UPDATE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install real release archive and launch isolated mock
+        env:
+          PLANMETER_UPDATE_PACKAGE: ${{ github.workspace }}/artifacts/PlanMeter-linux-x64.zip
+        run: dotnet test tests/PlanMeter.Core.Tests -c Release --no-build --filter Category=LinuxUpdatePackage
       - name: Upload Linux desktop and previews
         uses: actions/upload-artifact@v4
         with:
           name: PlanMeter-linux-x64
           path: artifacts/
+      - name: Attach Linux release package
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/PlanMeter-linux-x64.zip
+          fail_on_unmatched_files: true

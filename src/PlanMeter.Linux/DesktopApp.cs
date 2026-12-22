@@ -12,6 +12,7 @@ using PlanMeter.Core.Auth;
 using PlanMeter.Core.Models;
 using PlanMeter.Core.Presentation;
 using System.Diagnostics;
+using PlanMeter.Core.Updates;
 
 namespace PlanMeter.Linux;
 
@@ -51,6 +52,8 @@ internal sealed class DesktopApp : Application
         while (runtime.Registry.Enabled.Any(a => runtime.Readings.Current(a.Id) is null) && DateTime.UtcNow < until)
             await Task.Delay(50);
         window.Rebuild();
+        if ((await window.CheckUpdateAsync(CancellationToken.None))?.Version != new Version(99,0,0))
+            throw new InvalidOperationException("Mock update discovery not functional.");
         if (window.RowCount != 5 || runtime.Registry.Enabled.Any(a => runtime.Readings.Current(a.Id)?.HasFigure != true))
             throw new InvalidOperationException("Widget did not show all five mock readings.");
         if (Program.PreviewDirectory is string previewDir) Capture(window,Path.Combine(previewDir,"widget.png"));
@@ -66,7 +69,7 @@ internal sealed class DesktopApp : Application
         window.Rebuild();
         if (window.RowCount != 5) throw new InvalidOperationException("Enable did not restore row.");
         if (!await runtime.RefreshAsync()) throw new InvalidOperationException("Refresh blocked unexpectedly.");
-        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok mock_only=true");
+        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok mock_only=true");
         settings.Window.Close();
         desktop.Shutdown(0);
     }
@@ -85,6 +88,10 @@ internal sealed class WidgetWindow : Window
     private readonly StackPanel _rows = new() { Spacing = 2 };
     private readonly TextBlock _status = new() { FontSize = 10, Opacity = .72 };
     private SettingsWindow? _settings;
+    private readonly DesktopUpdates _updates = new();
+    private readonly CancellationTokenSource _updateClose = new();
+    private ReleaseUpdate? _available;
+    private readonly Button _updateButton = new() { Content="Update", IsVisible=false, Padding=new Thickness(6,2) };
     internal int RowCount => _rows.Children.Count;
 
     internal WidgetWindow(DesktopRuntime runtime)
@@ -96,7 +103,7 @@ internal sealed class WidgetWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SystemDecorations = SystemDecorations.BorderOnly;
         var root = new StackPanel { Spacing = 7, Margin = new Thickness(10) };
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto") };
         var title = new TextBlock { Text = Title, FontWeight = FontWeight.SemiBold, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
         title.PointerPressed += (_, e) => { if (e.GetCurrentPoint(title).Properties.IsLeftButtonPressed) BeginMoveDrag(e); };
         header.Children.Add(title);
@@ -111,7 +118,9 @@ internal sealed class WidgetWindow : Window
         };
         var settings = new Button { Content = "⚙", Padding = new Thickness(8,2), Margin = new Thickness(3,0,0,0) };
         ToolTip.SetTip(settings, "Settings"); settings.Click += (_, _) => ShowSettings();
-        Grid.SetColumn(refresh,1); Grid.SetColumn(settings,2); header.Children.Add(refresh); header.Children.Add(settings);
+        _updateButton.Click += (_,_) => ShowSettings();
+        Grid.SetColumn(_updateButton,1); Grid.SetColumn(refresh,2); Grid.SetColumn(settings,3);
+        header.Children.Add(_updateButton); header.Children.Add(refresh); header.Children.Add(settings);
         root.Children.Add(header); root.Children.Add(_rows); root.Children.Add(_status);
         Content = root;
         ShowStatus(runtime.Mock ? "Synthetic fixture • no network or account access" : "Shared quota • Linux");
@@ -120,7 +129,12 @@ internal sealed class WidgetWindow : Window
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         timer.Tick += (_, _) => Rebuild();
         timer.Start();
-        Closed += (_, _) => timer.Stop();
+        Closed += (_, _) => { timer.Stop(); _updateClose.Cancel(); _updates.Dispose(); };
+        Opened += async (_, _) =>
+        {
+            if (_runtime.Mock || !DesktopUpdates.Supported) return;
+            try { await CheckUpdateAsync(_updateClose.Token); } catch { /* Settings offers manual retry. */ }
+        };
         Rebuild();
     }
 
@@ -159,10 +173,29 @@ internal sealed class WidgetWindow : Window
         }
     }
 
+    internal async Task<ReleaseUpdate?> CheckUpdateAsync(CancellationToken ct)
+    {
+        if (_runtime.Mock)
+        {
+            // Synthetic higher version for smoke, no network and no install.
+            _available = new ReleaseUpdate(new Version(99,0,0),new Uri("https://github.com/YangZhou91/CodingPlanTracker/releases/download/v99.0.0/PlanMeter-linux-x64.zip"),1,new string('0',64));
+        }
+        else _available = await _updates.CheckAsync(ct);
+        _updateButton.IsVisible = _available is not null;
+        return _available;
+    }
+    internal ReleaseUpdate? Available => _available;
+    internal async Task InstallUpdateAsync(ReleaseUpdate release, CancellationToken ct)
+    {
+        if (_runtime.Mock) throw new InvalidOperationException("Mock mode cannot install.");
+        var staged = await _updates.StageAsync(release,ct);
+        _updates.ActivateAndStart(staged);
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.Shutdown(0);
+    }
     private SettingsWindow ShowSettings()
     {
         if (_settings?.IsVisible == true) { _settings.Activate(); return _settings; }
-        _settings = new SettingsWindow(_runtime);
+        _settings = new SettingsWindow(_runtime,this);
         _settings.Closed += (_,_) => _settings = null;
         _settings.Show(this);
         return _settings;
@@ -183,7 +216,7 @@ internal sealed class SettingsWindow : Window
     private readonly StackPanel _root = new(){Spacing=12, Margin=new Thickness(18)};
     internal int ProviderCount { get; private set; }
 
-    internal SettingsWindow(DesktopRuntime runtime)
+    internal SettingsWindow(DesktopRuntime runtime, WidgetWindow widget)
     {
         _runtime = runtime;
         Title = "PlanMeter settings";
@@ -192,8 +225,41 @@ internal sealed class SettingsWindow : Window
         Closing += (_, _) => _close.Cancel();
         _root.Children.Add(new TextBlock {Text="Settings", FontSize=20, FontWeight=FontWeight.Bold});
         _root.Children.Add(new TextBlock {Text=runtime.Mock ? "MOCK — settings are not persisted" : "Private credentials are stored in Linux Secret Service, not config.json.", TextWrapping=TextWrapping.Wrap, Opacity=.8});
+        AddUpdates(widget);
         foreach(var adapter in runtime.Registry.All) AddProvider(adapter);
         AddGeneral();
+    }
+
+    private void AddUpdates(WidgetWindow widget)
+    {
+        _root.Children.Add(new TextBlock { Text=$"Version {DesktopUpdates.Current.ToString(3)}", FontWeight=FontWeight.SemiBold });
+        var row = new StackPanel { Orientation=Orientation.Horizontal, Spacing=6 };
+        var check = new Button { Content="Check for updates" };
+        var install = new Button { Content="Install and restart", IsEnabled=widget.Available is not null && !_runtime.Mock };
+        var status = new TextBlock { Text=widget.Available is { } a ? $"Version {a.Version} available" : "Check GitHub Releases", TextWrapping=TextWrapping.Wrap };
+        ReleaseUpdate? available=widget.Available;
+        check.IsEnabled=DesktopUpdates.Supported;
+        check.Click += async (_,_) =>
+        {
+            check.IsEnabled=false; install.IsEnabled=false; status.Text="Checking…";
+            try
+            {
+                available=await widget.CheckUpdateAsync(_close.Token);
+                status.Text=available is null ? "No newer stable release." : $"Version {available.Version} available";
+                install.IsEnabled=available is not null && !_runtime.Mock;
+            }
+            catch { status.Text="Unable to verify latest release. Try again later."; }
+            finally { check.IsEnabled=true; }
+        };
+        install.Click += async (_,_) =>
+        {
+            if (available is null || _runtime.Mock) return;
+            check.IsEnabled=false; install.IsEnabled=false; status.Text="Downloading and validating…";
+            try { await widget.InstallUpdateAsync(available,_close.Token); }
+            catch { status.Text="Update failed. Existing version remains installed."; check.IsEnabled=true; install.IsEnabled=true; }
+        };
+        row.Children.Add(check); row.Children.Add(install);
+        _root.Children.Add(row); _root.Children.Add(status);
     }
 
     private void AddProvider(IProviderAdapter adapter)

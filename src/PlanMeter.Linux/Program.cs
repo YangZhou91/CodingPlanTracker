@@ -23,7 +23,8 @@ internal static class Program
             Directory.CreateDirectory(PreviewDirectory);
         }
         if (!Mock && !OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Use the existing WPF app on Windows; this is the Linux host.");
-        using var instance = Mock ? null : AcquireInstanceLock();
+        if (!Mock && !args.Contains("--no-update") && !args.Contains("--wait-for-instance") && DesktopUpdates.TryRedirect()) return 0;
+        using var instance = Mock ? null : AcquireInstanceLock(args.Contains("--wait-for-instance"));
         var builder = AppBuilder.Configure<DesktopApp>();
         if (args.Contains("--headless-smoke"))
             builder.UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
@@ -33,12 +34,26 @@ internal static class Program
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
-    private static FileStream AcquireInstanceLock()
+    private static FileStream AcquireInstanceLock(bool wait)
     {
         string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PlanMeter");
         Directory.CreateDirectory(directory);
-        var stream = new FileStream(Path.Combine(directory, "linux-instance.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        try { stream.Lock(0,1); return stream; }
-        catch { stream.Dispose(); throw new InvalidOperationException("PlanMeter is already running or the instance lock is unavailable."); }
+        DateTime until = DateTime.UtcNow.AddSeconds(wait ? 30 : 0);
+        do
+        {
+            FileStream? stream = null;
+            try
+            {
+                stream = new FileStream(Path.Combine(directory, "linux-instance.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                stream.Lock(0,1); return stream;
+            }
+            catch (IOException)
+            {
+                stream?.Dispose();
+                if (!wait || DateTime.UtcNow >= until) break;
+                Thread.Sleep(100);
+            }
+        } while (true);
+        throw new InvalidOperationException("PlanMeter is already running or the instance lock is unavailable.");
     }
 }
