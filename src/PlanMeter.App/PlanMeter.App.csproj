@@ -8,7 +8,7 @@
     <UseWPF>true</UseWPF>
     <LangVersion>12</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- SEC-04: this App process bootstraps with NO telemetry / crash-upload / auto-updater.
+    <!-- SEC-04: this App process bootstraps with NO telemetry or crash-upload; separate unauthenticated release updater.
          The only outbound traffic is the Z.ai quota fetch through the allow-listed 'zai'
          HttpClient (see App.xaml.cs guard comment + Core/Http/AllowListHandler.cs). -->
   </PropertyGroup>

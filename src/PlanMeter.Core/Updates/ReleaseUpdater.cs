@@ -6,13 +6,16 @@ using System.Text.RegularExpressions;
 
 namespace PlanMeter.Core.Updates;
 
-public sealed record ReleaseUpdate(Version Version, Uri DownloadUrl, long Bytes, string Sha256);
+public enum ReleasePlatform { LinuxX64, WindowsX64 }
+public sealed record ReleaseUpdate(Version Version, Uri DownloadUrl, long Bytes, string Sha256, ReleasePlatform Platform = ReleasePlatform.LinuxX64);
 public sealed record InstalledUpdate(Version Version, string Executable);
 
 /// <summary>Explicit release checks use a separate unauthenticated HTTP client. Provider tokens never enter this path.</summary>
-public sealed class ReleaseUpdater(HttpClient client)
+public sealed class ReleaseUpdater(HttpClient client, ReleasePlatform platform = ReleasePlatform.LinuxX64)
 {
     public const string AssetName = "PlanMeter-linux-x64.zip";
+    public const string WindowsAssetName = "PlanMeter.exe";
+    private string PlatformAsset => platform == ReleasePlatform.WindowsX64 ? WindowsAssetName : AssetName;
     private const string Repo = "YangZhou91/CodingPlanTracker";
     private const long MaxArchive = 350L * 1024 * 1024;
     private const long MaxExtracted = 800L * 1024 * 1024;
@@ -45,21 +48,21 @@ public sealed class ReleaseUpdater(HttpClient client)
         if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean()) return null;
         string? tag = root.GetProperty("tag_name").GetString();
         if (!ParseStableTag(tag, out var version) || version <= current) return null;
-        var asset = root.GetProperty("assets").EnumerateArray().SingleOrDefault(a => a.GetProperty("name").GetString() == AssetName);
-        if (asset.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException("New release has no Linux x64 package.");
+        var asset = root.GetProperty("assets").EnumerateArray().SingleOrDefault(a => a.GetProperty("name").GetString() == PlatformAsset);
+        if (asset.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException("New release has no matching platform package.");
         long size = asset.GetProperty("size").GetInt64();
         string? digest = asset.TryGetProperty("digest", out var d) ? d.GetString() : null;
         string? url = asset.GetProperty("browser_download_url").GetString();
         if (size <= 0 || size > MaxArchive || digest is null || !Regex.IsMatch(digest, @"^sha256:[a-fA-F0-9]{64}$")
             || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ExpectedUrl(uri, tag!))
             throw new InvalidDataException("Release package metadata could not be validated.");
-        return new(version, uri, size, digest[7..]);
+        return new(version, uri, size, digest[7..], platform);
     }
 
     /// <summary>Never overwrites an install and never touches the shared configuration directory.</summary>
     public async Task<InstalledUpdate> StageAsync(ReleaseUpdate update, string installRoot, CancellationToken ct = default)
     {
-        if (update.Bytes <= 0 || update.Bytes > MaxArchive || !Regex.IsMatch(update.Sha256, @"^[a-fA-F0-9]{64}$")
+        if (update.Platform != platform || update.Bytes <= 0 || update.Bytes > MaxArchive || !Regex.IsMatch(update.Sha256, @"^[a-fA-F0-9]{64}$")
             || !(ExpectedUrl(update.DownloadUrl, $"v{update.Version.ToString(3)}") || ExpectedUrl(update.DownloadUrl, update.Version.ToString(3))))
             throw new InvalidDataException("Untrusted update metadata.");
         Directory.CreateDirectory(installRoot);
@@ -85,6 +88,16 @@ public sealed class ReleaseUpdater(HttpClient client)
             }
             string extract = Path.Combine(staging, "app");
             Directory.CreateDirectory(extract);
+            if (platform == ReleasePlatform.WindowsX64)
+            {
+                // Existing Windows release is a self-contained single-file executable.
+                // Never execute during staging; no in-place replacement.
+                var exe = Path.Combine(extract, WindowsAssetName);
+                File.Move(zip,exe);
+                ct.ThrowIfCancellationRequested();
+                Directory.Move(extract,target);
+                return new(update.Version,Path.Combine(target,WindowsAssetName));
+            }
             using (var archive = ZipFile.OpenRead(zip))
             {
                 if (archive.Entries.Count > 20000) throw new InvalidDataException("Too many archive entries.");
@@ -151,8 +164,8 @@ public sealed class ReleaseUpdater(HttpClient client)
         return request;
     }
     private static bool Https(Uri uri) => uri.Scheme == "https" && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo);
-    private static bool ExpectedUrl(Uri uri, string tag) => Https(uri) && uri.Host == "github.com" &&
-        uri.AbsolutePath == $"/{Repo}/releases/download/{tag}/{AssetName}" && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment);
+    private bool ExpectedUrl(Uri uri, string tag) => Https(uri) && uri.Host == "github.com" &&
+        uri.AbsolutePath == $"/{Repo}/releases/download/{tag}/{PlatformAsset}" && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment);
     private static bool TrustedCdn(Uri uri) => Https(uri) && uri.Host is "release-assets.githubusercontent.com" or "objects.githubusercontent.com";
     private static async Task CopyBounded(Stream src, Stream dst, long max, CancellationToken ct)
     {

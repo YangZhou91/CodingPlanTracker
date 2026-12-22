@@ -115,6 +115,15 @@ public partial class MainWindow : Window
         _proxySource = proxySource ?? throw new ArgumentNullException(nameof(proxySource));
 
         InitializeComponent();
+        AboutText.Text=$"PlanMeter v{WindowsUpdates.Current.ToString(3)}";
+        void RenderUpdate()
+        {
+            UpdateAvailableButton.Visibility=WindowsUpdates.Available is null ? Visibility.Collapsed : Visibility.Visible;
+            UpdateAvailableButton.Content=WindowsUpdates.Available is { } release ? $"Update {release.Version} available" : "Update available";
+        }
+        WindowsUpdates.Changed += RenderUpdate;
+        Closed += (_,_) => WindowsUpdates.Changed -= RenderUpdate;
+        RenderUpdate();
 
         BuildRowStack();
 

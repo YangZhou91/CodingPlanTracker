@@ -41,10 +41,10 @@ jobs:
       - name: Publish Linux desktop
         shell: bash
         run: |
-          version="0.1.0"
+          version="$(dotnet msbuild src/PlanMeter.Linux -getProperty:Version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            version="${GITHUB_REF_NAME#v}"
-            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+            [[ "${GITHUB_REF_NAME#v}" == "$version" ]] || { echo "Tag/version mismatch"; exit 1; }
           fi
           dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -p:Version="$version" -o artifacts/linux-x64
           printf '%s\n' "$version" > artifacts/linux-x64/planmeter-version.txt
@@ -59,9 +59,18 @@ jobs:
         with:
           name: PlanMeter-linux-x64
           path: artifacts/
-      - name: Attach Linux release package
+      - name: Attach Linux package after Windows release exists
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/PlanMeter-linux-x64.zip
-          fail_on_unmatched_files: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release upload "$GITHUB_REF_NAME" artifacts/PlanMeter-linux-x64.zip
+              exit
+            fi
+            sleep 30
+          done
+          echo "Windows release not published; Linux package remains a CI artifact."
+          exit 1
