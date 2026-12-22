@@ -23,6 +23,7 @@ namespace PlanMeter.Core.Tests;
 /// refresh+retry budget, and the DI wiring gates (sessionSources slot + named
 /// clients) via source-text assertions.
 /// </summary>
+[Collection("ProcessEnvironment")]
 public sealed class GrokAdapterTests : IDisposable
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;

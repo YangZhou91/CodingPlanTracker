@@ -48,7 +48,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     private static readonly JsonSerializerOptions BlobJsonOptions = new();
 
     private readonly IHttpClientFactory _factory;
-    private readonly DpapiKeyStore _store;
+    private readonly ICredentialStore _store;
     private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
@@ -57,10 +57,10 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     /// <param name="factory">Must create the named grok-auth client (SEC-02 + SEC-03 chain).</param>
     /// <param name="store">DPAPI store; production default is <c>ForProvider("grok")</c>, tests inject a temp directory.</param>
     /// <param name="clock">Time source; production <see cref="DateTimeOffset.UtcNow"/>, tests pin it.</param>
-    public GrokTokenManager(IHttpClientFactory factory, DpapiKeyStore? store = null, Func<DateTimeOffset>? clock = null)
+    public GrokTokenManager(IHttpClientFactory factory, ICredentialStore? store = null, Func<DateTimeOffset>? clock = null)
     {
         _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-        _store = store ?? DpapiKeyStore.ForProvider("grok");
+        _store = store ?? CredentialStores.ForProvider("grok");
         _clock = clock ?? (static () => DateTimeOffset.UtcNow);
     }
 
@@ -68,7 +68,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     internal bool ReAuthRequired { get; private set; }
 
     /// <summary>Whether a DPAPI blob exists (blob-existence Detect signal, D-07).</summary>
-    public bool HasStoredToken => _store.BlobPathExists();
+    public bool HasStoredToken => _store.Exists();
 
     /// <summary>
     /// Persist a freshly-completed device login (the flow guarantees a non-empty
@@ -313,7 +313,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
     private void Persist(TokenBlob blob)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!_store.IsAvailable)
         {
             return;
         }
@@ -332,7 +332,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     /// <summary>Read + decrypt + parse the blob. Null when absent/corrupt/unreadable — never throws.</summary>
     private TokenBlob? TryReadBlob()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!_store.IsAvailable)
         {
             return null;
         }

@@ -14,6 +14,7 @@ namespace PlanMeter.Core.Tests;
 /// malformed JSON, empty object, IOException (exclusive lock), empty access_token,
 /// cancellation, DefaultPath resolution, and CODEX_HOME env-var override.
 /// </summary>
+[Collection("ProcessEnvironment")]
 public sealed class CodexAuthJsonSourceTests : IDisposable
 {
     private readonly string _tempDir;

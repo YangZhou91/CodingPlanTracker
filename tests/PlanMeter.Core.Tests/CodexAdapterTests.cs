@@ -20,6 +20,7 @@ namespace PlanMeter.Core.Tests;
 /// lands in the next task; this file covers port conformance, Detect (file-only, D-13),
 /// happy fetch + headers, Account-Id when present, and the null-token short-circuit.
 /// </summary>
+[Collection("ProcessEnvironment")]
 public sealed class CodexAdapterTests : IDisposable
 {
     private readonly string _tempDir;

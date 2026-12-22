@@ -33,7 +33,9 @@ public sealed class GrokAdapter : IProviderAdapter
     /// per-provider DPAPI blob path.
     /// </summary>
     internal static Func<bool> BlobExistsPredicate { get; set; } =
-        static () => DpapiKeyStore.ForProvider("grok").BlobPathExists();
+        static () => OperatingSystem.IsWindows()
+            ? DpapiKeyStore.ForProvider("grok").BlobPathExists()
+            : CredentialStores.ForProvider("grok").Exists();
 
     private readonly IHttpClientFactory? _factory;
     private readonly IGrokTokenAccess? _tokens;
