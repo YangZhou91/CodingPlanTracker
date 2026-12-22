@@ -56,26 +56,15 @@ jobs:
         env:
           PLANMETER_UPDATE_PACKAGE: ${{ github.workspace }}/artifacts/PlanMeter-linux-x64.zip
         run: dotnet test tests/PlanMeter.Core.Tests -c Release --no-build --filter Category=LinuxUpdatePackage
-      - name: Verify Debian installer (native isolated install and remove)
+      - name: Verify Debian 12 and 13 installers (native disposable containers)
         shell: bash
         run: |
-          fixture="$(mktemp -d)"
-          export HOME="$fixture" XDG_DATA_HOME="$fixture/data" XDG_CONFIG_HOME="$fixture/config" XDG_CACHE_HOME="$fixture/cache" XDG_RUNTIME_DIR="$fixture/runtime"
-          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-          printf 'preserve me' > "$XDG_CONFIG_HOME/synthetic-install-test.txt"
-          sudo apt-get install -y "./$PLANMETER_DEB"
-          dpkg-query -W -f='${Version}\n' planmeter | grep -Fx "$PLANMETER_UPDATE_VERSION"
-          test -x /usr/bin/planmeter
-          test -f /usr/share/applications/planmeter.desktop
-          test ! -e "$XDG_CONFIG_HOME/autostart/planmeter.desktop"
-          xvfb-run -a /usr/bin/planmeter --smoke
-          sudo dpkg -r planmeter
-          test ! -e /usr/bin/planmeter
-          test ! -e /usr/share/applications/planmeter.desktop
-          grep -Fx 'preserve me' "$XDG_CONFIG_HOME/synthetic-install-test.txt"
-          echo "PLANMETER_DEB_OK install=ok desktop=ok startup_default_off=ok uninstall=ok userdata=preserved synthetic_only=true"
-          rm -rf "$fixture"
+          for distro in 12 13; do
+            docker run --rm \
+              --volume "$PWD/artifacts:/packages:ro" \
+              --volume "$PWD/packaging/linux/verify-deb.sh:/verify-deb.sh:ro" \
+              debian:"$distro" bash /verify-deb.sh "/packages/$(basename "$PLANMETER_DEB")"
+          done
       - name: Upload Linux desktop and previews
         uses: actions/upload-artifact@v4
         with:
