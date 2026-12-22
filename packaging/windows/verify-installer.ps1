@@ -20,6 +20,23 @@ if (!$createdData) { throw "Refusing to use an existing PlanMeter user data dire
 New-Item -ItemType Directory -Path $data | Out-Null
 $marker = Join-Path $data "synthetic-install-test.txt"
 Set-Content $marker "preserve me" -NoNewline
+# TEMP may use an 8.3 short name while WScript expands it to a long path.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class PlanMeterCanonicalPath {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    public static extern uint GetLongPathName(string shortPath, StringBuilder longPath, uint capacity);
+}
+'@
+function Get-CanonicalPath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or !(Test-Path -LiteralPath $Path)) { throw "Missing target: $Path" }
+    $buffer = [System.Text.StringBuilder]::new(32768)
+    $result = [PlanMeterCanonicalPath]::GetLongPathName([System.IO.Path]::GetFullPath($Path), $buffer, $buffer.Capacity)
+    if ($result -eq 0 -or $result -ge $buffer.Capacity) { throw "Cannot resolve target: $Path" }
+    return $buffer.ToString()
+}
 function Install-Candidate {
     # NSIS /D must be final; quote executable path via Start-Process FilePath.
     $p = Start-Process -FilePath $installerPath -ArgumentList "/S /D=$installDir" -Wait -PassThru
@@ -35,11 +52,16 @@ try {
     # Simulate preexisting user's explicit opt-in and ensure upgrade preserves it.
     $shell = New-Object -ComObject WScript.Shell
     $link = $shell.CreateShortcut($startup)
-    $link.TargetPath = $exe
+    # Model an old portable shortcut, so the upgrade must actually retarget it.
+    $link.TargetPath = (Resolve-Path $ExpectedExe).Path
     $link.Save()
     Install-Candidate
     $link = $shell.CreateShortcut($startup)
-    if ($link.TargetPath -ne $exe) { throw "Startup target not maintained by upgrade" }
+    $actual = Get-CanonicalPath $link.TargetPath
+    $expectedTarget = Get-CanonicalPath $exe
+    Write-Host "Startup target after upgrade: $actual; expected: $expectedTarget"
+    if (![string]::Equals($actual,$expectedTarget,[StringComparison]::OrdinalIgnoreCase) -or
+        (Get-FileHash $actual -Algorithm SHA256).Hash -ne $expected) { throw "Startup target not maintained by upgrade" }
     if ((Get-Content $marker -Raw) -ne "preserve me") { throw "Setup modified user data" }
     $uninstaller = Join-Path $installDir "Uninstall.exe"
     $p = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
