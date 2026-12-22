@@ -10,6 +10,11 @@ namespace PlanMeter.Core.Credentials;
 /// </summary>
 internal interface IGrokTokenAccess
 {
+    bool ReAuthRequired { get; }
+
+    // Safe, fixed diagnostics only. Never include response text, token or header data.
+    string? RefreshFailure { get; }
+
     Task<string?> GetValidTokenAsync(CancellationToken ct = default);
 
     Task<string?> ForceRefreshAsync(CancellationToken ct = default);
