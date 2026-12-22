@@ -50,10 +50,32 @@ jobs:
           printf '%s\n' "$version" > artifacts/linux-x64/planmeter-version.txt
           (cd artifacts/linux-x64 && zip -q -r ../PlanMeter-linux-x64.zip .)
           echo "PLANMETER_UPDATE_VERSION=$version" >> "$GITHUB_ENV"
+          bash packaging/linux/build-deb.sh "$version" artifacts/linux-x64 "artifacts/planmeter_${version}_amd64.deb"
+          echo "PLANMETER_DEB=artifacts/planmeter_${version}_amd64.deb" >> "$GITHUB_ENV"
       - name: Install real release archive and launch isolated mock
         env:
           PLANMETER_UPDATE_PACKAGE: ${{ github.workspace }}/artifacts/PlanMeter-linux-x64.zip
         run: dotnet test tests/PlanMeter.Core.Tests -c Release --no-build --filter Category=LinuxUpdatePackage
+      - name: Verify Debian installer (native isolated install and remove)
+        shell: bash
+        run: |
+          fixture="$(mktemp -d)"
+          export HOME="$fixture" XDG_DATA_HOME="$fixture/data" XDG_CONFIG_HOME="$fixture/config" XDG_CACHE_HOME="$fixture/cache" XDG_RUNTIME_DIR="$fixture/runtime"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          printf 'preserve me' > "$XDG_CONFIG_HOME/synthetic-install-test.txt"
+          sudo apt-get install -y "./$PLANMETER_DEB"
+          dpkg-query -W -f='${Version}\n' planmeter | grep -Fx "$PLANMETER_UPDATE_VERSION"
+          test -x /usr/bin/planmeter
+          test -f /usr/share/applications/planmeter.desktop
+          test ! -e "$XDG_CONFIG_HOME/autostart/planmeter.desktop"
+          xvfb-run -a /usr/bin/planmeter --smoke
+          sudo dpkg -r planmeter
+          test ! -e /usr/bin/planmeter
+          test ! -e /usr/share/applications/planmeter.desktop
+          grep -Fx 'preserve me' "$XDG_CONFIG_HOME/synthetic-install-test.txt"
+          echo "PLANMETER_DEB_OK install=ok desktop=ok startup_default_off=ok uninstall=ok userdata=preserved synthetic_only=true"
+          rm -rf "$fixture"
       - name: Upload Linux desktop and previews
         uses: actions/upload-artifact@v4
         with:
@@ -67,7 +89,7 @@ jobs:
         run: |
           for attempt in $(seq 1 30); do
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" artifacts/PlanMeter-linux-x64.zip
+              gh release upload "$GITHUB_REF_NAME" artifacts/PlanMeter-linux-x64.zip "$PLANMETER_DEB"
               exit
             fi
             sleep 30

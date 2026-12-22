@@ -61,6 +61,7 @@ internal sealed class DesktopApp : Application
         await Task.Delay(200);
         if (!settings.Window.IsVisible || settings.Window.ProviderCount != 5)
             throw new InvalidOperationException("Settings window not rendered.");
+        settings.Window.ExerciseStartupForSmoke();
         if (Program.PreviewDirectory is string settingsDir) Capture(settings.Window,Path.Combine(settingsDir,"settings.png"));
         runtime.SetProvider("grok", false);
         window.Rebuild();
@@ -69,7 +70,7 @@ internal sealed class DesktopApp : Application
         window.Rebuild();
         if (window.RowCount != 5) throw new InvalidOperationException("Enable did not restore row.");
         if (!await runtime.RefreshAsync()) throw new InvalidOperationException("Refresh blocked unexpectedly.");
-        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok mock_only=true");
+        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok startup_toggle=ok mock_only=true");
         settings.Window.Close();
         desktop.Shutdown(0);
     }
@@ -222,6 +223,19 @@ internal sealed class SettingsWindow : Window
     private readonly CancellationTokenSource _close = new();
     private readonly StackPanel _root = new(){Spacing=12, Margin=new Thickness(18)};
     internal int ProviderCount { get; private set; }
+    private CheckBox? _startupToggle;
+    private TextBlock? _startupFeedback;
+    internal void ExerciseStartupForSmoke()
+    {
+        if (!_runtime.Mock || _startupToggle is null || _startupToggle.IsChecked != false)
+            throw new InvalidOperationException("Startup mock initial state incorrect.");
+        _startupToggle.IsChecked=true; ApplyStartup();
+        if (!_runtime.AutostartEnabled || _startupToggle.IsChecked!=true)
+            throw new InvalidOperationException("Startup enable not reflected.");
+        _startupToggle.IsChecked=false; ApplyStartup();
+        if (_runtime.AutostartEnabled || _startupToggle.IsChecked!=false)
+            throw new InvalidOperationException("Startup disable not reflected.");
+    }
 
     internal SettingsWindow(DesktopRuntime runtime, WidgetWindow widget)
     {
@@ -233,8 +247,36 @@ internal sealed class SettingsWindow : Window
         _root.Children.Add(new TextBlock {Text="Settings", FontSize=20, FontWeight=FontWeight.Bold});
         _root.Children.Add(new TextBlock {Text=runtime.Mock ? "MOCK — settings are not persisted" : "Private credentials are stored in Linux Secret Service, not config.json.", TextWrapping=TextWrapping.Wrap, Opacity=.8});
         AddUpdates(widget);
+        AddStartup();
         foreach(var adapter in runtime.Registry.All) AddProvider(adapter);
         AddGeneral();
+    }
+
+    private void AddStartup()
+    {
+        _startupToggle=new CheckBox {Content="Start PlanMeter when I sign in"};
+        _startupFeedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=.8};
+        try { _startupToggle.IsChecked=_runtime.AutostartEnabled; }
+        catch { _startupToggle.IsEnabled=false; _startupFeedback.Text="Unable to read startup settings."; }
+        _startupToggle.Click += (_,_) => ApplyStartup();
+        _root.Children.Add(_startupToggle);
+        _root.Children.Add(_startupFeedback);
+    }
+    private void ApplyStartup()
+    {
+        if (_startupToggle is null || _startupFeedback is null) return;
+        try
+        {
+            _runtime.SetAutostart(_startupToggle.IsChecked==true);
+            _startupToggle.IsChecked=_runtime.AutostartEnabled;
+            _startupFeedback.Text=_startupToggle.IsChecked==true?"Startup enabled.":"Startup disabled.";
+        }
+        catch
+        {
+            try { _startupToggle.IsChecked=_runtime.AutostartEnabled; }
+            catch { _startupToggle.IsEnabled=false; }
+            _startupFeedback.Text="Startup setting could not be changed.";
+        }
     }
 
     private void AddUpdates(WidgetWindow widget)

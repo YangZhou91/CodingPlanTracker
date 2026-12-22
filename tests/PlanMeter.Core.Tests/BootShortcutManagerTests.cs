@@ -60,6 +60,16 @@ public sealed class BootShortcutManagerTests : IDisposable
     }
 
     [WindowsFact]
+    public void Enable_uses_injected_stable_installed_executable()
+    {
+        string installed = Path.Combine(_tempDir, "PlanMeter.exe");
+        File.WriteAllText(installed,"synthetic fixture, never run");
+        var manager = new BootShortcutManager(_shortcutPath, () => installed);
+        manager.Enable();
+        string.Equals(ReadShortcutTarget(_shortcutPath), installed, StringComparison.OrdinalIgnoreCase).Should().BeTrue();
+    }
+
+    [WindowsFact]
     public void Enable_is_idempotent_when_file_exists()
     {
         var manager = CreateManager();

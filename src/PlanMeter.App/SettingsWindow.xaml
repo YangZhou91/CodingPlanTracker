@@ -187,7 +187,7 @@
                                   Content="Start with Windows"
                                   Foreground="{DynamicResource Brush.OnSurface}"
                                   AutomationProperties.Name="Start with Windows" />
-                        <TextBlock Text="Starts PlanMeter when you sign in to Windows. If you move the app, uncheck and re-check to update the shortcut."
+                        <TextBlock Text="Starts PlanMeter when you sign in to Windows. Installed copies use the stable launcher; portable copies use their current path."
                                    Style="{StaticResource TextBodyStyle}"
                                    Foreground="{DynamicResource Brush.OnSurface.Dimmed}"
                                    TextWrapping="Wrap"
