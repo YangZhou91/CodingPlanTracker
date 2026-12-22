@@ -73,7 +73,9 @@ public sealed class OpenCodeAdapter : IProviderAdapter
     /// PROV-03 presence probe: DPAPI blob existence for the "opencode" provider.
     /// Identical to ZaiAdapter.Detect().
     /// </summary>
-    public bool Detect() => File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath);
+    public bool Detect() => OperatingSystem.IsWindows()
+        ? File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath)
+        : CredentialStores.ForProvider(Id).Exists();
 
     /// <summary>
     /// The number of fetch invocations. Test seam.

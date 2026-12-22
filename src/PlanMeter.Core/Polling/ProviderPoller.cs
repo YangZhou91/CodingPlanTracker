@@ -191,6 +191,8 @@ public sealed class ProviderPoller : BackgroundService
     /// await — a rapid double-click reuses the SAME task, never spawns a second fetch.
     /// </summary>
     private TaskCompletionSource<UsageReading>? _inFlight;
+    private readonly object _refreshGate = new();
+    private TaskCompletionSource<UsageReading>? _pendingManual;
 
     /// <summary>
     /// The refresh-now signal as a SWAPPABLE <see cref="TaskCompletionSource{TResult}"/>.
@@ -259,46 +261,44 @@ public sealed class ProviderPoller : BackgroundService
     /// </summary>
     public async Task<UsageReading> RefreshNowAsync(CancellationToken ct = default)
     {
-        // R3: if a fetch is currently in-flight, hand the caller the same task. We MUST
-        // NOT spawn a second FetchUsageAsync on a concurrent trigger.
-        var existing = Volatile.Read(ref _inFlight);
-        if (existing is not null)
+        Task<UsageReading> result;
+        lock (_refreshGate)
         {
-            return await existing.Task.ConfigureAwait(false);
-        }
-
-        // Otherwise, signal the poll loop to wake up immediately and perform a fetch.
-        // The poll loop creates the TaskCompletionSource before invoking the adapter,
-        // so any subsequent RefreshNowAsync calls during the fetch will reuse it.
-        // TrySetResult is IDEMPOTENT: a rapid double-click on the SAME TCS collapses
-        // to a single completion (R3 funneling — no drain loop needed; TCS has no count).
-        Volatile.Read(ref _refreshSignal).TrySetResult(true);
-
-        // Wait briefly for the poll loop to claim the in-flight slot. If the poll loop
-        // is busy with a timer-tick fetch, that fetch becomes the in-flight task and we
-        // reuse it; if it's idle, it claims the slot and runs the fetch now.
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(RefreshWaitTimeoutSeconds));
-        try
-        {
-            while (true)
+            if (!_enabled || _sessionParked)
+                return _store.Current(_adapter.Id) ?? LoadingReading(_adapter.DisplayName);
+            if (_inFlight is not null)
+                result = _inFlight.Task;
+            else
             {
-                ct.ThrowIfCancellationRequested();
-                var inflight = Volatile.Read(ref _inFlight);
-                if (inflight is not null)
+                // Keep the promised result even if the HTTP request completes before a
+                // waiter can observe the in-flight slot. Multiple callers share it
+                // until the loop atomically claims it.
+                if (_pendingManual is null)
                 {
-                    return await inflight.Task.ConfigureAwait(false);
+                    _pendingManual = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Volatile.Read(ref _refreshSignal).TrySetResult(true);
                 }
-
-                await Task.Delay(TimeSpan.FromMilliseconds(50), cts.Token).ConfigureAwait(false);
+                result = _pendingManual.Task;
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        try
         {
-            // Timeout waiting for the poll loop to claim the slot — return whatever the
-            // store currently holds (defensive; the poll loop will still publish when it
-            // completes, so the UI will update anyway via UsageStore.Changed).
+            return await result.WaitAsync(TimeSpan.FromSeconds(RefreshWaitTimeoutSeconds),ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
             return _store.Current(_adapter.Id) ?? LoadingReading(_adapter.DisplayName);
+        }
+    }
+
+    private void RetireParkSignal(TaskCompletionSource<bool> signal, bool session)
+    {
+        lock (_refreshGate)
+        {
+            if (session ? !_sessionParked : _enabled) return;
+            if (Interlocked.CompareExchange(ref _refreshSignal,CreateRefreshSignal(),signal) != signal) return;
+            _pendingManual?.TrySetResult(_store.Current(_adapter.Id) ?? LoadingReading(_adapter.DisplayName));
+            _pendingManual = null;
         }
     }
 
@@ -361,7 +361,7 @@ public sealed class ProviderPoller : BackgroundService
 
                         if (_sessionParked)
                         {
-                            Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), sessionParkSignal);
+                            RetireParkSignal(sessionParkSignal, session: true);
                         }
                     }
 
@@ -385,13 +385,6 @@ public sealed class ProviderPoller : BackgroundService
                     using (stoppingToken.Register(() => stopSource.TrySetResult(true)))
                     {
                         Task parkWinner = await Task.WhenAny(parkSignalTask, stopSource.Task).ConfigureAwait(false);
-
-                        // Signal-swap discipline (prevents CPU busy-spin): if the
-                        // signal won and we're still manual-only, swap in a fresh TCS.
-                        if (parkWinner != stopSource.Task && _adapter.ManualOnlyFetch)
-                        {
-                            Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), parkSignal);
-                        }
 
                         if (parkWinner == stopSource.Task)
                         {
@@ -441,7 +434,7 @@ public sealed class ProviderPoller : BackgroundService
                         // branch to consume as the D-06 immediate first fetch.
                         if (parkWinner != stopSource.Task && !_enabled)
                         {
-                            Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), parkSignal);
+                            RetireParkSignal(parkSignal, session: false);
                         }
                     }
 
@@ -493,19 +486,8 @@ public sealed class ProviderPoller : BackgroundService
                 if (winner == signalTask)
                 {
                     isScheduledAutoPoll = false;
-                    // The manual-refresh signal won — swap in a fresh TCS for the next
-                    // click. ONLY the loop swaps; RefreshNowAsync only TrySetResults, so
-                    // the CAS is race-safe (a concurrent RefreshNow either completes this
-                    // TCS — already observed — or hits the new one; either way exactly
-                    // one fetch runs because of _inFlight).
-                    //
-                    // We do NOT await tickTask here — the loop's next iteration disposes
-                    // THIS iteration's PeriodicTimer (the `using var timer` above), which
-                    // retires the pending WaitForNextTickAsync task. That disposal is the
-                    // load-bearing single-outstanding-wait guarantee (G-01-7). Awaiting
-                    // tickTask here would block RefreshNow for up to the remaining tick
-                    // window.
-                    Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), signal);
+                    // The active poll atomically claims the pending manual task and
+                    // swaps the signal under _refreshGate, leaving no gap for a second fetch.
                 }
                 else
                 {
@@ -579,39 +561,26 @@ public sealed class ProviderPoller : BackgroundService
     /// <param name="ct">Cancellation for the fetch.</param>
     private async Task PollOnceAsync(bool isScheduledAutoPoll, CancellationToken ct)
     {
-        // D-06 — a disabled poller NEVER starts a new fetch: a PollOnceAsync entered after
-        // disable returns immediately (no fetch is spawned). A fetch already in flight when
-        // the user disables may publish one final reading; NO new scheduled or manual fetch
-        // runs while the poller is parked (T-03-09).
-        // D-05 (04-02) — a SESSION-PARKED poller likewise never starts a new fetch: the
-        // park is terminal for the session (a refresh signal that races the park's loop
-        // entry lands here and is consumed as a no-op).
-        if (!_enabled || _sessionParked)
+        TaskCompletionSource<UsageReading> tcs;
+        lock (_refreshGate)
         {
-            return;
-        }
-
-        // R3: claim the in-flight slot BEFORE invoking the adapter. Any RefreshNowAsync
-        // call during the fetch reuses this TaskCompletionSource.
-        var existing = Volatile.Read(ref _inFlight);
-        if (existing is not null)
-        {
-            // A concurrent caller is already running the fetch — let them.
-            await existing.Task.ConfigureAwait(false);
-            return;
-        }
-
-        var tcs = new TaskCompletionSource<UsageReading>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (Interlocked.CompareExchange(ref _inFlight, tcs, null) is not null)
-        {
-            // Lost the race — another caller claimed the slot; await their result.
-            var winner = Volatile.Read(ref _inFlight);
-            if (winner is not null)
+            if (!_enabled || _sessionParked)
             {
-                await winner.Task.ConfigureAwait(false);
+                var signal = Volatile.Read(ref _refreshSignal);
+                if (signal.Task.IsCompleted) Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), signal);
+                _pendingManual?.TrySetResult(_store.Current(_adapter.Id) ?? LoadingReading(_adapter.DisplayName));
+                _pendingManual = null;
+                return;
             }
 
-            return;
+            // The loop is the only fetch writer. Claim the waiting caller promise
+            // (including a request that arrived just before a scheduled tick).
+            tcs = _pendingManual ?? new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingManual = null;
+            _inFlight = tcs;
+            var activeSignal = Volatile.Read(ref _refreshSignal);
+            if (activeSignal.Task.IsCompleted)
+                Interlocked.CompareExchange(ref _refreshSignal, CreateRefreshSignal(), activeSignal);
         }
 
         try
@@ -710,7 +679,7 @@ public sealed class ProviderPoller : BackgroundService
         }
         finally
         {
-            Interlocked.CompareExchange(ref _inFlight, null, tcs);
+            lock (_refreshGate) { if (ReferenceEquals(_inFlight,tcs)) _inFlight = null; }
         }
     }
 

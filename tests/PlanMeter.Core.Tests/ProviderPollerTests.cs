@@ -28,42 +28,63 @@ public sealed class ProviderPollerTests
     [Fact]
     public async Task R3_double_RefreshNow_results_in_a_single_FetchUsageAsync_call()
     {
-        // R3 load-bearing invariant on the generalized poller: a rapid double-click on
-        // Refresh-now must NOT spawn two concurrent fetches. The mock adapter (asserting
-        // the named "zai" client) records exactly one FetchUsageAsync invocation.
-        var handler = new StubHandler(new HttpResponseMessage(HttpStatusCode.OK)
-        {
-            Content = new StringContent(
-                "{\"code\":200,\"msg\":\"ok\",\"data\":{\"limits\":[{\"type\":\"TOKENS_LIMIT\",\"number\":5,\"window\":18000,\"used\":100,\"limit\":1000}]},\"success\":true}",
-                System.Text.Encoding.UTF8, "application/json"),
-        });
-        var adapter = new ZaiAdapter(new StubFactory(handler));
-        using var keyStore = TempKeyStore.Create();
-        keyStore.Protect("test-key");
-
-        var store = new UsageStore();
-        store.Register("zai");
-        using var cts = new CancellationTokenSource();
-        // Default interval (10 min) — no auto-tick fires inside the test window, so the
-        // only fetches are the startup fetch + the funneled refresh.
-        var poller = new ProviderPoller(adapter, keyStore, store);
-
+        var adapter = new GateAdapter();
+        using var keyStore=TempKeyStore.Create();
+        var store=new UsageStore();store.Register(adapter.Id);
+        using var cts=new CancellationTokenSource();
+        var poller=new ProviderPoller(adapter,keyStore,store);
         await poller.StartAsync(cts.Token);
-        await Task.Delay(300);
+        await adapter.Startup.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            var first=poller.RefreshNowAsync();
+            await adapter.ManualEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var second=poller.RefreshNowAsync();
+            adapter.Release.TrySetResult(true);
+            await Task.WhenAll(first,second).WaitAsync(TimeSpan.FromSeconds(5));
+            adapter.FetchCount.Should().Be(2);
+        }
+        finally {adapter.Release.TrySetResult(true);await poller.StopAsync(cts.Token);}
+    }
 
-        int fetchCountAfterStartup = adapter.FetchCount;
+    [Fact]
+    public async Task R3_fast_mock_refresh_returns_result_without_waiting_for_timeout()
+    {
+        var adapter = new GateAdapter {Instant=true};
+        using var keyStore=TempKeyStore.Create();
+        var store=new UsageStore();store.Register(adapter.Id);
+        using var cts=new CancellationTokenSource();
+        var poller=new ProviderPoller(adapter,keyStore,store);
+        await poller.StartAsync(cts.Token);
+        await adapter.Startup.WaitAsync(TimeSpan.FromSeconds(5));
+        try { (await poller.RefreshNowAsync().WaitAsync(TimeSpan.FromSeconds(2))).RemainingPct.Should().Be(70); }
+        finally { await poller.StopAsync(cts.Token); }
+        adapter.FetchCount.Should().Be(2);
+    }
 
-        Task<UsageReading> first = poller.RefreshNowAsync();
-        Task<UsageReading> second = poller.RefreshNowAsync();
-        await Task.WhenAll(first, second);
-
-        await Task.Delay(300);
-
-        await poller.StopAsync(cts.Token);
-
-        int refreshTriggeredFetches = adapter.FetchCount - fetchCountAfterStartup;
-        refreshTriggeredFetches.Should().BeLessOrEqualTo(1,
-            "R3: double-RefreshNow must NOT spawn two concurrent FetchUsageAsync calls — it should reuse the single in-flight fetch");
+    private sealed class GateAdapter : IProviderAdapter
+    {
+        public ProviderId Id => "gate"; public string DisplayName => "Gate";
+        public bool SupportsUsageApi=>true; public bool RequiresManualKey=>false;
+        public bool ManualOnlyFetch=>false; public bool SupportsOAuthLogin=>false;
+        public AuthFamily AuthFamily=>AuthFamily.Key;
+        public string? ConsoleUrl=>null;public string? QualifierText=>null;public string? UnsupportedReason=>null;
+        public string? FloorReason=>null;public string? ReLoginGuidance=>null;
+        public bool Detect()=>true;
+        public bool Instant {get;init;}
+        public TaskCompletionSource<bool> ManualEntered {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Release {get;}=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> _startup=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Startup=>_startup.Task;
+        public int FetchCount;
+        public Task<UsageReading> TestFetchAsync(string? apiKey,CancellationToken ct=default)=>Task.FromResult(ControllableAdapter.OkReading());
+        public async Task<AdapterFetchResult> FetchUsageAsync(string? apiKey,CancellationToken ct=default)
+        {
+            int n=Interlocked.Increment(ref FetchCount);
+            if(n==1)_startup.TrySetResult(true);
+            if(n>1&&!Instant){ManualEntered.TrySetResult(true);await Release.Task.WaitAsync(ct);}
+            return new(ControllableAdapter.OkReading(),null);
+        }
     }
 
     // G-01-7 regression against ProviderPoller — PeriodicTimer single-outstanding-wait.
@@ -868,23 +889,9 @@ public sealed class ProviderPollerTests
         }
     }
 
-    private sealed class TempKeyStore : DpapiKeyStore, IDisposable
+    private sealed class TempKeyStore : MemoryCredentialStore
     {
-        private readonly string _tempDir;
-        private TempKeyStore(string blobPath, string tempDir) : base(blobPath) { _tempDir = tempDir; }
-
-        public static TempKeyStore Create()
-        {
-            string tempDir = Path.Combine(Path.GetTempPath(), "planmeter-poller-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-            string blobPath = Path.Combine(tempDir, "zai.key.bin");
-            return new TempKeyStore(blobPath, tempDir);
-        }
-
-        public void Dispose()
-        {
-            try { Directory.Delete(_tempDir, recursive: true); } catch { /* best-effort */ }
-        }
+        public static TempKeyStore Create() => new();
     }
 
     /// <summary>

@@ -12,6 +12,7 @@ namespace PlanMeter.Core.Tests;
 /// and the Debug-only sub-floor bypass. Each test injects the seams (env string, config
 /// path, debug flag) so nothing depends on the machine's real env or a real config file.
 /// </summary>
+[Collection("ProcessEnvironment")]
 public sealed class ConfigReaderTests
 {
     // --- DEFAULT (REFRESH-01/default): no env, no file -> 600s, unclamped. ---

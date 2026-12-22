@@ -43,8 +43,7 @@ public sealed class GrokTokenManagerTests : IDisposable
         }
     }
 
-    private DpapiKeyStore NewStore() =>
-        new(Path.Combine(_tempDir, $"grok-{Guid.NewGuid():N}.key.bin"));
+    private MemoryCredentialStore NewStore() => new();
 
     // ------------------------------------------------------------------
     // Fresh-cache fast path
@@ -59,13 +58,33 @@ public sealed class GrokTokenManagerTests : IDisposable
 
         await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 3600));
 
-        manager.HasStoredToken.Should().BeTrue("SaveInitialTokens persists the DPAPI blob");
+        manager.HasStoredToken.Should().BeTrue("SaveInitialTokens persists through the injected credential store");
 
         string? token = await manager.GetValidTokenAsync();
 
         token.Should().Be("A1");
         handler.RequestBodies.Should().BeEmpty(
             "a cached token with future expiry performs ZERO HTTP — the fresh-cache fast path");
+    }
+
+    [Fact]
+    public async Task Failed_credential_persistence_is_not_reported_durable()
+    {
+        var manager = new GrokTokenManager(new AuthFactory(new QueuedHandler()),
+            new FailingStore(), FixedNow);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 3600));
+        manager.LastPersistenceSucceeded.Should().BeFalse();
+        (await manager.GetValidTokenAsync()).Should().Be("A1", "session can continue in memory");
+    }
+
+    private sealed class FailingStore : ICredentialStore
+    {
+        public bool IsAvailable => true;
+        public bool Exists() => true; // an old entry must not imply that the new write succeeded
+        public string? ReadFresh() => null;
+        public Task<string?> ReadFreshAsync(CancellationToken ct = default) => Task.FromResult<string?>(null);
+        public void Protect(string secret) => throw new IOException("fixture");
+        public void Clear() { }
     }
 
     // ------------------------------------------------------------------
@@ -89,8 +108,8 @@ public sealed class GrokTokenManagerTests : IDisposable
         handler.RequestBodies[0].Should().Contain("grant_type=refresh_token");
         handler.RequestBodies[0].Should().Contain("refresh_token=R1");
         handler.RequestBodies[0].Should().Contain($"client_id={GrokOAuthFlow.ClientId}");
-        handler.RequestBodies[0].Should().Contain($"scope={Uri.EscapeDataString(GrokOAuthFlow.Scope).Replace("%20", "+")}",
-            "the refresh form mirrors the reference shape (grant_type + client_id + refresh_token + scope)");
+        handler.RequestBodies[0].Should().NotContain("scope=",
+            "the current official personal refresh grant does not request scopes");
     }
 
     [Fact]
@@ -124,7 +143,7 @@ public sealed class GrokTokenManagerTests : IDisposable
             Success("A3", null, 3600), // refresh #2: response WITHOUT refresh_token
             Success("A4", null, 3600)); // refresh #3: fresh manager re-reading the blob
         DateTimeOffset now = FixedNow();
-        DpapiKeyStore store = NewStore();
+        var store = NewStore();
         var manager = new GrokTokenManager(new AuthFactory(handler), store, () => now);
 
         await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 30));
@@ -144,6 +163,22 @@ public sealed class GrokTokenManagerTests : IDisposable
             "the rotated refresh token WAS committed and used next");
         handler.RequestBodies[2].Should().Contain("refresh_token=R2",
             "a response WITHOUT refresh_token leaves the stored one untouched");
+    }
+
+    [WindowsFact]
+    public async Task Native_DPAPI_rotation_survives_manager_restart()
+    {
+        var path = Path.Combine(_tempDir, "native-rotation.bin");
+        var store = new DpapiKeyStore(path);
+        DateTimeOffset now = FixedNow();
+        var handler = new QueuedHandler(Success("A2", "R2", 3600), Success("A3", null, 3600));
+        var manager = new GrokTokenManager(new AuthFactory(handler), store, () => now);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 30));
+        (await manager.GetValidTokenAsync()).Should().Be("A2");
+        now = now.AddHours(2);
+        var reopened = new GrokTokenManager(new AuthFactory(handler), new DpapiKeyStore(path), () => now);
+        (await reopened.GetValidTokenAsync()).Should().Be("A3");
+        handler.RequestBodies[1].Should().Contain("refresh_token=R2");
     }
 
     // ------------------------------------------------------------------
@@ -168,29 +203,64 @@ public sealed class GrokTokenManagerTests : IDisposable
             "ReAuthRequired never auto-retries — one refresh is the entire auth-failure budget (prohibition P4)");
     }
 
-    [Fact]
-    public async Task Refresh_401_403_and_400_malformed_body_are_terminal()
+    [Theory]
+    [InlineData(401, "{}")]
+    [InlineData(403, "{}")]
+    [InlineData(400, "<html>bad gateway</html>")]
+    [InlineData(400, "")]
+    [InlineData(429, "{}")]
+    [InlineData(503, "{}")]
+    public async Task Ambiguous_refresh_failure_recovers_on_later_poll(int status, string body)
     {
-        StubResponse[] terminalCases =
-        {
-            new(401, "{}"),
-            new(403, "{}"),
-            new(400, "<html>bad gateway</html>", "text/html"),
-            new(400, ""),
-        };
+        var handler = new QueuedHandler(new StubResponse(status, body), Success("A2", "R2", 90),
+            Success("A3", null, 90), Success("A4", null, 90));
+        DateTimeOffset now = FixedNow();
+        var manager = new GrokTokenManager(new AuthFactory(handler), NewStore(), () => now);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 1));
+        now = now.AddSeconds(2);
+        (await manager.GetValidTokenAsync()).Should().BeNull("never submit the expired access token");
+        manager.ReAuthRequired.Should().BeFalse("an HTTP status alone cannot prove the refresh token was revoked");
+        handler.RequestBodies.Should().HaveCount(1);
+        now = now.AddMinutes(10);
+        (await manager.GetValidTokenAsync()).Should().Be("A2");
+        now = now.AddMinutes(10);
+        (await manager.GetValidTokenAsync()).Should().Be("A3");
+        now = now.AddMinutes(10);
+        (await manager.GetValidTokenAsync()).Should().Be("A4");
+        handler.RequestBodies.Should().HaveCount(4);
+        handler.RequestBodies[1].Should().Contain("refresh_token=R1");
+        handler.RequestBodies[2].Should().Contain("refresh_token=R2");
+        handler.RequestBodies[3].Should().Contain("refresh_token=R2");
+    }
 
-        foreach (StubResponse terminal in terminalCases)
-        {
-            var handler = new QueuedHandler(terminal);
-            DateTimeOffset now = FixedNow();
-            var manager = new GrokTokenManager(new AuthFactory(handler), NewStore(), () => now);
-            await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 30));
+    [Theory]
+    [InlineData("invalid_grant")]
+    [InlineData("invalid_token")]
+    [InlineData("invalid_client")]
+    public async Task Explicit_terminal_refresh_error_stops_without_repeated_requests(string error)
+    {
+        var handler = new QueuedHandler(Error400(error));
+        var manager = new GrokTokenManager(new AuthFactory(handler), NewStore(), FixedNow);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 30));
+        (await manager.GetValidTokenAsync()).Should().BeNull();
+        manager.ReAuthRequired.Should().BeTrue();
+        (await manager.GetValidTokenAsync()).Should().BeNull();
+        handler.RequestBodies.Should().HaveCount(1);
+    }
 
-            (await manager.GetValidTokenAsync()).Should().BeNull(
-                $"HTTP {terminal.Status} with a terminal body shape transitions to ReAuthRequired (Pitfall 5c)");
-            manager.ReAuthRequired.Should().BeTrue();
-            handler.RequestBodies.Should().HaveCount(1, "no retry after a terminal signal");
-        }
+    [Fact]
+    public async Task Forced_refresh_failure_does_not_reuse_nominally_fresh_rejected_bearer()
+    {
+        var handler = new QueuedHandler(new StubResponse(503, "{}"), Success("A2", "R2", 3600));
+        DateTimeOffset now = FixedNow();
+        var manager = new GrokTokenManager(new AuthFactory(handler), NewStore(), () => now);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 3600));
+        (await manager.GetValidTokenAsync()).Should().Be("A1");
+        (await manager.ForceRefreshAsync()).Should().BeNull();
+        manager.ReAuthRequired.Should().BeFalse();
+        now = now.AddMinutes(10);
+        (await manager.GetValidTokenAsync()).Should().Be("A2", "the previous bearer was rejected even though not yet expired");
+        handler.RequestBodies.Should().HaveCount(2);
     }
 
     // ------------------------------------------------------------------
@@ -223,7 +293,7 @@ public sealed class GrokTokenManagerTests : IDisposable
     {
         var handler = new QueuedHandler(Error400("invalid_grant"));
         DateTimeOffset now = FixedNow();
-        DpapiKeyStore store = NewStore();
+        var store = NewStore();
         var manager = new GrokTokenManager(new AuthFactory(handler), store, () => now);
         var source = new GrokCredentialSource(manager);
 
@@ -233,7 +303,7 @@ public sealed class GrokTokenManagerTests : IDisposable
 
         manager.Logout();
 
-        manager.HasStoredToken.Should().BeFalse("Logout clears the DPAPI blob");
+        manager.HasStoredToken.Should().BeFalse("Logout clears the injected credential store");
         (await source.ReadFreshAsync()).Should().BeNull(
             "after Logout the source reads null again — NO LOGIN semantics restored");
         manager.ReAuthRequired.Should().BeFalse("Logout resets the terminal state");

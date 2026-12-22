@@ -33,7 +33,9 @@ public sealed class GrokAdapter : IProviderAdapter
     /// per-provider DPAPI blob path.
     /// </summary>
     internal static Func<bool> BlobExistsPredicate { get; set; } =
-        static () => DpapiKeyStore.ForProvider("grok").BlobPathExists();
+        static () => OperatingSystem.IsWindows()
+            ? DpapiKeyStore.ForProvider("grok").BlobPathExists()
+            : CredentialStores.ForProvider("grok").Exists();
 
     private readonly IHttpClientFactory? _factory;
     private readonly IGrokTokenAccess? _tokens;
@@ -121,7 +123,7 @@ public sealed class GrokAdapter : IProviderAdapter
         string? token = await _tokens.GetValidTokenAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(token))
         {
-            return new AdapterFetchResult(NotLoggedInReading(), null);
+            return RenewalFailed();
         }
 
         return await AttemptAsync(token, allowRefresh: true, ct).ConfigureAwait(false);
@@ -201,17 +203,25 @@ public sealed class GrokAdapter : IProviderAdapter
     {
         if (!allowRefresh)
         {
-            return new AdapterFetchResult(NotLoggedInReading(), null);
+            // A second billing denial is not issuer proof of revocation. Keep polling
+            // conservatively instead of permanently parking the session.
+            return new AdapterFetchResult(ErrorReading("Grok billing rejected the renewed token; retry later."), null);
         }
 
         string? refreshed = await _tokens!.ForceRefreshAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshed))
         {
-            return new AdapterFetchResult(NotLoggedInReading(), null);
+            return RenewalFailed();
         }
 
         return await AttemptAsync(refreshed, allowRefresh: false, ct).ConfigureAwait(false);
     }
+
+    private AdapterFetchResult RenewalFailed() =>
+        _tokens!.ReAuthRequired
+            ? new AdapterFetchResult(NotLoggedInReading(_tokens.RefreshFailure), null)
+            : new AdapterFetchResult(ErrorReading(_tokens.RefreshFailure
+                ?? "Grok renewal temporarily unavailable; retry later."), null);
 
     private Task<AdapterFetchResult> ClassifyGrpcFailureAsync(
         int status,
@@ -435,7 +445,7 @@ public sealed class GrokAdapter : IProviderAdapter
             ErrorMessage: null);
     }
 
-    private static UsageReading NotLoggedInReading() => new(
+    private static UsageReading NotLoggedInReading(string? reason = null) => new(
         Provider: "Grok",
         FetchedAtUtc: DateTimeOffset.UtcNow,
         Status: ReadingStatus.NotLoggedIn,
@@ -443,7 +453,7 @@ public sealed class GrokAdapter : IProviderAdapter
         RemainingPct: null,
         MostBindingWindow: default,
         AllWindows: null,
-        ErrorMessage: null);
+        ErrorMessage: reason);
 
     private static UsageReading ErrorReading(string message) => new(
         Provider: "Grok",

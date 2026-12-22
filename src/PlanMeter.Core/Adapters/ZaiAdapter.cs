@@ -92,7 +92,9 @@ public sealed class ZaiAdapter : IProviderAdapter
     /// the frozen <c>zai.key.bin</c> path exactly (D-07). Never writes or mutates the
     /// credential path.
     /// </summary>
-    public bool Detect() => File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath);
+    public bool Detect() => OperatingSystem.IsWindows()
+        ? File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath)
+        : CredentialStores.ForProvider(Id).Exists();
 
     /// <summary>
     /// The number of fetch invocations that have actually hit the named "zai" HttpClient

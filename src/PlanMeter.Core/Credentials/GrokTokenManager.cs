@@ -16,13 +16,13 @@ using PlanMeter.Core.Models;
 namespace PlanMeter.Core.Credentials;
 
 /// <summary>
-/// GROK-05 — PlanMeter's own Grok token lifecycle over the DPAPI store
+/// GROK-05 — PlanMeter's own Grok token lifecycle over the platform credential store
 /// (<see cref="DpapiKeyStore.ForProvider"/>("grok")): load, buffered refresh with
 /// mutex-serialized rotation, and a terminal ReAuthRequired state. Behavioral port of
 /// the reference XaiOAuthManager (RESEARCH Pattern 6).
 /// </summary>
 /// <remarks>
-/// <para>BLOB SHAPE (discretion resolved): the store holds ONE DPAPI-encrypted JSON
+/// <para>BLOB SHAPE (discretion resolved): the store holds ONE securely persisted JSON
 /// string <c>{access_token, refresh_token, expires_at_unix_seconds}</c>. PlanMeter
 /// reads/writes ONLY this blob — never the reference tool's token file
 /// (prohibition P3: a shared refresh token invalidates both holders).</para>
@@ -30,10 +30,11 @@ namespace PlanMeter.Core.Credentials;
 /// 86-char xAI refresh token has NO TokenRedactor shape coverage — token values and
 /// response bodies are consumed in memory and never surfaced anywhere.</para>
 /// <para>AUTH-FAILURE BUDGET (prohibition P4): exactly one refresh per caller. Terminal
-/// signals (401/403, 400-with-malformed-body, invalid_grant/invalid_token) flip
+/// signals (explicit invalid_grant/invalid_token/invalid_client on a client-error response) flip
 /// <see cref="ReAuthRequired"/> and the manager returns null forever after until
 /// <see cref="SaveInitialTokensAsync"/> or <see cref="Logout"/> resets it — never an
-/// auto-retry loop into xAI risk-control.</para>
+/// auto-retry loop into xAI risk-control. Ambiguous denial and transport failure
+/// remain recoverable at the next poll; the rejected/expired bearer is not replayed.</para>
 /// </remarks>
 public sealed class GrokTokenManager : IGrokTokenAccess
 {
@@ -48,27 +49,31 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     private static readonly JsonSerializerOptions BlobJsonOptions = new();
 
     private readonly IHttpClientFactory _factory;
-    private readonly DpapiKeyStore _store;
+    private readonly ICredentialStore _store;
     private readonly Func<DateTimeOffset> _clock;
     private readonly SemaphoreSlim _mutex = new(1, 1);
 
     private TokenBlob? _cache;
+    private volatile bool _refreshPending;
 
     /// <param name="factory">Must create the named grok-auth client (SEC-02 + SEC-03 chain).</param>
-    /// <param name="store">DPAPI store; production default is <c>ForProvider("grok")</c>, tests inject a temp directory.</param>
+    /// <param name="store">Platform credential store; production selects the Windows or Linux implementation.</param>
     /// <param name="clock">Time source; production <see cref="DateTimeOffset.UtcNow"/>, tests pin it.</param>
-    public GrokTokenManager(IHttpClientFactory factory, DpapiKeyStore? store = null, Func<DateTimeOffset>? clock = null)
+    public GrokTokenManager(IHttpClientFactory factory, ICredentialStore? store = null, Func<DateTimeOffset>? clock = null)
     {
         _factory = factory ?? throw new ArgumentNullException(nameof(factory));
-        _store = store ?? DpapiKeyStore.ForProvider("grok");
+        _store = store ?? CredentialStores.ForProvider("grok");
         _clock = clock ?? (static () => DateTimeOffset.UtcNow);
     }
 
     /// <summary>True once a terminal auth failure occurred — the "Please re-login" state (GROK-05).</summary>
     internal bool ReAuthRequired { get; private set; }
+    public bool LastPersistenceSucceeded { get; private set; }
+    bool IGrokTokenAccess.ReAuthRequired => ReAuthRequired;
+    public string? RefreshFailure { get; private set; }
 
     /// <summary>Whether a DPAPI blob exists (blob-existence Detect signal, D-07).</summary>
-    public bool HasStoredToken => _store.BlobPathExists();
+    public bool HasStoredToken => _store.Exists();
 
     /// <summary>
     /// Persist a freshly-completed device login (the flow guarantees a non-empty
@@ -99,7 +104,9 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
         _cache = blob;
         ReAuthRequired = false;
-        Persist(blob);
+        RefreshFailure = null;
+        _refreshPending = false;
+        LastPersistenceSucceeded = Persist(blob);
         return Task.CompletedTask;
     }
 
@@ -122,7 +129,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
             return null;
         }
 
-        if (IsFresh(cache))
+        if (!_refreshPending && IsFresh(cache))
         {
             return cache.AccessToken;
         }
@@ -177,6 +184,9 @@ public sealed class GrokTokenManager : IGrokTokenAccess
 
         _cache = null;
         ReAuthRequired = false;
+        RefreshFailure = null;
+        _refreshPending = false;
+        LastPersistenceSucceeded = false;
     }
 
     /// <summary>
@@ -205,7 +215,7 @@ public sealed class GrokTokenManager : IGrokTokenAccess
             return null;
         }
 
-        if (!forceRefresh && IsFresh(cache))
+        if (!forceRefresh && !_refreshPending && IsFresh(cache))
         {
             return cache.AccessToken;
         }
@@ -219,6 +229,9 @@ public sealed class GrokTokenManager : IGrokTokenAccess
     /// <summary>POST the refresh grant; classify + apply. Caller MUST hold the mutex.</summary>
     private async Task<string?> RefreshAsync(TokenBlob cache, CancellationToken ct)
     {
+        // Forced refresh indicates that a nominally fresh bearer was rejected.
+        // Until a new credential arrives, subsequent normal polls must renew again.
+        _refreshPending = true;
         HttpClient client = _factory.CreateClient(HttpExtensions.GrokAuthClientName);
 
         try
@@ -230,7 +243,6 @@ public sealed class GrokTokenManager : IGrokTokenAccess
                     ["grant_type"] = GrokOAuthFlow.RefreshGrantType,
                     ["client_id"] = GrokOAuthFlow.ClientId,
                     ["refresh_token"] = cache.RefreshToken,
-                    ["scope"] = GrokOAuthFlow.Scope,
                 }),
             };
             using HttpResponseMessage response = await client.SendAsync(request, ct)
@@ -245,36 +257,36 @@ public sealed class GrokTokenManager : IGrokTokenAccess
         }
         catch (HttpRequestException)
         {
-            // Transient — degrade to the last cached token when one exists (the upstream
-            // fetch surfaces its own error); never terminal, never a retry.
-            return DegradeToCached(cache);
+            // Never replay a rejected or near-expiry bearer after a failed renewal.
+            RefreshFailure = "Grok renewal temporarily unavailable (network).";
+            return null;
         }
         catch (TaskCanceledException)
         {
-            return DegradeToCached(cache);
+            RefreshFailure = "Grok renewal temporarily unavailable (timeout).";
+            return null;
         }
     }
 
     /// <summary>
-    /// The Pattern 6 taxonomy. Terminal: 401/403, or 400 whose body is not a readable
-    /// error JSON (empty/HTML/garbage — Pitfall 5c), or JSON error invalid_grant /
-    /// invalid_token. Success: commit access token + expiry; commit the rotated refresh
-    /// token ONLY when non-empty AND different. Everything else: transient degrade.
+    /// Explicit OAuth terminal codes distinguish revocation from ordinary HTTP denial.
+    /// Match the official CLI refresh taxonomy; transient 429/5xx never become terminal.
+    /// Success commits the new access token and rotated refresh token if provided.
+    /// Fixed diagnostics expose stage and status without response body content.
     /// </summary>
     private string? ClassifyAndApply(HttpStatusCode status, string body, TokenBlob cache)
     {
         Dictionary<string, JsonElement>? fields = TryParse(body);
         string? error = GetString(fields, "error");
 
-        bool terminal =
-            status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-            || (status == HttpStatusCode.BadRequest && (fields is null || error is null))
-            || error is "invalid_grant" or "invalid_token";
+        bool terminal = (int)status is >= 400 and < 500 && status != HttpStatusCode.TooManyRequests
+            && (error is "invalid_grant" or "invalid_token" or "invalid_client");
 
         if (terminal)
         {
             // GROK-05: "Please re-login" — a terminal flag, not an error loop.
             ReAuthRequired = true;
+            RefreshFailure = $"Grok renewal rejected ({error}). Please sign in again.";
             return null;
         }
 
@@ -299,40 +311,42 @@ public sealed class GrokTokenManager : IGrokTokenAccess
             };
 
             _cache = updated;
-            Persist(updated);
+            RefreshFailure = null;
+            _refreshPending = false;
+            LastPersistenceSucceeded = Persist(updated);
             return accessToken;
         }
 
-        // Unexpected shape (non-success with a readable non-terminal error, or success
-        // without a usable access token) — transient: degrade, never fabricate.
-        return DegradeToCached(cache);
+        // Recoverable: leave the refresh token untouched and let the normal polling
+        // cadence retry. The caller must not send the old bearer as if renewal passed.
+        RefreshFailure = $"Grok renewal temporarily unavailable (HTTP {(int)status}).";
+        return null;
     }
 
-    private static string? DegradeToCached(TokenBlob cache) =>
-        string.IsNullOrEmpty(cache.AccessToken) ? null : cache.AccessToken;
-
-    private void Persist(TokenBlob blob)
+    private bool Persist(TokenBlob blob)
     {
-        if (!OperatingSystem.IsWindows())
+        if (!_store.IsAvailable)
         {
-            return;
+            return false;
         }
 
         try
         {
             _store.Protect(JsonSerializer.Serialize(blob, BlobJsonOptions));
+            return true;
         }
         catch (Exception ex) when (ex is IOException or CryptographicException or UnauthorizedAccessException)
         {
             // Never throw on IO/DPAPI failure — the in-memory cache serves this session;
-            // the next process start degrades honestly to no blob (re-login).
+            // the next process start may require re-login; the UI must not claim durability.
+            return false;
         }
     }
 
     /// <summary>Read + decrypt + parse the blob. Null when absent/corrupt/unreadable — never throws.</summary>
     private TokenBlob? TryReadBlob()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!_store.IsAvailable)
         {
             return null;
         }

@@ -5,8 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
-    <!-- SEC-04: PlanMeter never emits telemetry, crash uploads, or auto-update traffic.
-         The only outbound egress is the Z.ai quota fetch via the allow-listed 'zai' HttpClient
+    <!-- SEC-04: PlanMeter never emits telemetry or crash uploads. Linux release checks use a separate unauthenticated client.
+         The provider egress uses the allow-listed 'zai' HttpClient
          (see Http/AllowListHandler.cs). Do not add any SDK that performs out-of-process data flow. -->
   </PropertyGroup>
 

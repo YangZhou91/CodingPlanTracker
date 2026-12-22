@@ -30,12 +30,12 @@ jobs:
         run: dotnet test tests\PlanMeter.Core.Tests\PlanMeter.Core.Tests.csproj -c Release --no-build --filter Category!=Dogfood
 
       - name: Publish
-        run: >
-          dotnet publish src/PlanMeter.App/PlanMeter.App.csproj
-          -c Release -r win-x64 --self-contained
-          -p:PublishSingleFile=true
-          -p:IncludeNativeLibrariesForSelfExtract=true
-          -o artifacts
+        shell: pwsh
+        run: |
+          $version = (dotnet msbuild src/PlanMeter.App -getProperty:Version).Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Expected stable semantic version" }
+          if ($env:GITHUB_REF.StartsWith("refs/tags/v") -and $env:GITHUB_REF_NAME.Substring(1) -ne $version) { throw "Tag/version mismatch" }
+          dotnet publish src/PlanMeter.App/PlanMeter.App.csproj -c Release -r win-x64 --self-contained -p:Version=$version -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
 
       - uses: actions/upload-artifact@v4
         with:

@@ -31,7 +31,7 @@ public sealed class BootShortcutManagerTests : IDisposable
 
     private BootShortcutManager CreateManager() => new(_shortcutPath);
 
-    [Fact]
+    [WindowsFact]
     public void Enable_creates_lnk_file()
     {
         var manager = CreateManager();
@@ -45,7 +45,7 @@ public sealed class BootShortcutManagerTests : IDisposable
         new FileInfo(_shortcutPath).Length.Should().BeGreaterThan(0);
     }
 
-    [Fact]
+    [WindowsFact]
     public void Enable_target_round_trips_current_exe_path()
     {
         var manager = CreateManager();
@@ -59,7 +59,7 @@ public sealed class BootShortcutManagerTests : IDisposable
             $"TargetPath '{target}' should equal ProcessPath '{expected}'");
     }
 
-    [Fact]
+    [WindowsFact]
     public void Enable_is_idempotent_when_file_exists()
     {
         var manager = CreateManager();
@@ -70,7 +70,7 @@ public sealed class BootShortcutManagerTests : IDisposable
         manager.IsEnabled.Should().BeTrue();
     }
 
-    [Fact]
+    [WindowsFact]
     public void Disable_removes_lnk_file()
     {
         var manager = CreateManager();
@@ -99,7 +99,7 @@ public sealed class BootShortcutManagerTests : IDisposable
         manager.ShortcutPath.Should().Be(_shortcutPath);
     }
 
-    [Fact]
+    [WindowsFact]
     public void Production_ctor_targets_real_startup_folder()
     {
         // Read-only: never Enable/Disable against the real Startup folder.
