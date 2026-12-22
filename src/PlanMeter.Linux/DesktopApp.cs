@@ -129,12 +129,19 @@ internal sealed class WidgetWindow : Window
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
         timer.Tick += (_, _) => Rebuild();
         timer.Start();
-        Closed += (_, _) => { timer.Stop(); _updateClose.Cancel(); _updates.Dispose(); };
-        Opened += async (_, _) =>
+        var updatesTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+        async Task ProbeUpdates()
         {
             if (_runtime.Mock || !DesktopUpdates.Supported) return;
             try { await CheckUpdateAsync(_updateClose.Token); } catch { /* Settings offers manual retry. */ }
+        }
+        updatesTimer.Tick += async (_,_) => await ProbeUpdates();
+        Opened += async (_,_) =>
+        {
+            if (!_runtime.Mock && DesktopUpdates.Supported) updatesTimer.Start();
+            await ProbeUpdates();
         };
+        Closed += (_, _) => { timer.Stop(); updatesTimer.Stop(); _updateClose.Cancel(); _updates.Dispose(); };
         Rebuild();
     }
 
