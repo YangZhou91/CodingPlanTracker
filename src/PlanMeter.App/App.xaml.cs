@@ -27,12 +27,8 @@ namespace PlanMeter.App;
 /// <summary>
 /// PlanMeter application bootstrap.
 /// </summary>
-// SEC-04: no telemetry/crash-upload/auto-updater — do not add. The only outbound
-// traffic PlanMeter ever originates is the allow-listed named clients 'zai',
-// 'minimax', and 'opencode' (see Core/Http/AllowListHandler.cs). Adding any SDK
-// that performs out-of-process data flow (ApplicationInsights, Sentry,
-// crash-upload, auto-updater) violates a foundational invariant of this product
-// — see REQUIREMENTS.md SEC-04.
+// SEC-04: no telemetry or crash-upload; provider calls retain the named-client allowlist.
+ // The explicitly requested release updater uses a separate unauthenticated GitHub client.
 public partial class App : Application
 {
     private static Mutex? _singleInstanceMutex;
@@ -51,6 +47,8 @@ public partial class App : Application
     private CancellationTokenSource? _fullscreenCts;
 
     private IHost? _host;
+    private System.Windows.Threading.DispatcherTimer? _releaseTimer;
+    private readonly CancellationTokenSource _releaseCancellation = new();
 
     /// <summary>
     /// The deferring named-client factory handed to the eagerly-constructed adapter list
@@ -62,6 +60,12 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        await WindowsUpdates.WaitForOldProcessAsync(e.Args);
+        if (!e.Args.Contains("--managed-update") && !e.Args.Contains("--no-update") && WindowsUpdates.TryRedirect())
+        {
+            Shutdown();
+            return;
+        }
 
         // WIDGET-04 (Phase 2 requirement borrowed forward per UI-SPEC): named-Mutex
         // single-instance guard so dogfooding never shows two overlapping widgets.
@@ -450,6 +454,18 @@ public partial class App : Application
         var window = new MainWindow(registry, pollers, store, keyStoreFactory, refreshGate, configStore, intervalSource, themeSource, proxySource, grokOAuthFlow, grokTokenManager, bootShortcuts);
         MainWindow = window;
         window.Show();
+        if (WindowsUpdates.Supported)
+        {
+            async Task Probe()
+            {
+                try { await WindowsUpdates.CheckAsync(_releaseCancellation.Token); }
+                catch { /* Settings permits manual retry. */ }
+            }
+            _releaseTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromHours(6) };
+            _releaseTimer.Tick += async (_,_) => await Probe();
+            _releaseTimer.Start();
+            _ = Probe();
+        }
 
         StartBringToFrontWatcher();
         StartFullscreenWatcher();
@@ -589,6 +605,8 @@ public partial class App : Application
 
     protected override async void OnExit(ExitEventArgs e)
     {
+        _releaseTimer?.Stop();
+        _releaseCancellation.Cancel();
         // WIDGET-05b — cancel the fullscreen watcher alongside the bring-forward watcher.
         try { _fullscreenCts?.Cancel(); } catch (ObjectDisposedException) { /* already disposed */ }
 

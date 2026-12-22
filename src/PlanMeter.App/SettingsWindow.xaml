@@ -75,6 +75,13 @@
             <Border Padding="16">
                 <StackPanel Orientation="Vertical">
 
+                <TextBlock x:Name="CurrentVersionText" Style="{StaticResource TextBodyStyle}" FontWeight="SemiBold" Margin="0,0,0,6" />
+                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                    <Button x:Name="CheckUpdateButton" Content="Check for updates" Click="CheckUpdate_Click" Margin="0,0,8,0"/>
+                    <Button x:Name="InstallUpdateButton" Content="Install and restart" Click="InstallUpdate_Click" IsEnabled="False"/>
+                </StackPanel>
+                <TextBlock x:Name="UpdateStatusText" Style="{StaticResource TextBodyStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+
                 <TextBlock Text="Providers"
                            Style="{StaticResource TextBodyStyle}"
                            FontWeight="SemiBold"

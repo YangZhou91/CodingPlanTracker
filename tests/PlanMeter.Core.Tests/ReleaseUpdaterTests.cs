@@ -147,5 +147,32 @@ public sealed class ReleaseUpdaterTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(()=>new ReleaseUpdater(http).StageAsync(Update(bytes),_root));
         Assert.Empty(Directory.GetDirectories(_root));
     }
+    [Fact] public async Task Windows_asset_is_discovered_verified_and_activated_without_touching_old_exe()
+    {
+        const string url="https://github.com/YangZhou91/CodingPlanTracker/releases/download/v1.2.3/PlanMeter.exe";
+        byte[] bytes=[0x4d,0x5a,1,2,3,4];
+        using var http=new HttpClient(new Handler(r=>r.RequestUri!.Host=="api.github.com"
+            ?Metadata(bytes,url:url,asset:"PlanMeter.exe")
+            :new(HttpStatusCode.OK){Content=new ByteArrayContent(bytes)}));
+        Directory.CreateDirectory(_root);
+        string old=Path.Combine(_root,"old.exe");File.WriteAllText(old,"original");
+        var updater=new ReleaseUpdater(http,ReleasePlatform.WindowsX64);
+        var release=await updater.CheckAsync(new Version(1,2,2));
+        Assert.Equal(ReleasePlatform.WindowsX64,release!.Platform);
+        var result=await updater.StageAsync(release,_root);
+        Assert.Equal("PlanMeter.exe",Path.GetFileName(result.Executable));
+        Assert.Equal(bytes,File.ReadAllBytes(result.Executable));Assert.Equal("original",File.ReadAllText(old));
+        var selection=new ManagedUpdateSelection(_root,ReleasePlatform.WindowsX64);
+        selection.Activate(result,new Version(1,2,2));
+        Assert.Equal(result,selection.FindNewer(new Version(1,2,2)));
+    }
+    [Fact] public async Task Rejects_wrong_platform_asset()
+    {
+        var bytes=Package();
+        using var http=new HttpClient(new Handler(_=>Metadata(bytes)));
+        var updater=new ReleaseUpdater(http,ReleasePlatform.WindowsX64);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>updater.CheckAsync(new Version(1,2,2)));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>updater.StageAsync(Update(bytes),_root));
+    }
     public void Dispose(){if(Directory.Exists(_root))Directory.Delete(_root,true);}
 }
