@@ -67,6 +67,26 @@ public sealed class GrokTokenManagerTests : IDisposable
             "a cached token with future expiry performs ZERO HTTP — the fresh-cache fast path");
     }
 
+    [Fact]
+    public async Task Failed_credential_persistence_is_not_reported_durable()
+    {
+        var manager = new GrokTokenManager(new AuthFactory(new QueuedHandler()),
+            new FailingStore(), FixedNow);
+        await manager.SaveInitialTokensAsync(Tokens("A1", "R1", 3600));
+        manager.LastPersistenceSucceeded.Should().BeFalse();
+        (await manager.GetValidTokenAsync()).Should().Be("A1", "session can continue in memory");
+    }
+
+    private sealed class FailingStore : ICredentialStore
+    {
+        public bool IsAvailable => true;
+        public bool Exists() => true; // an old entry must not imply that the new write succeeded
+        public string? ReadFresh() => null;
+        public Task<string?> ReadFreshAsync(CancellationToken ct = default) => Task.FromResult<string?>(null);
+        public void Protect(string secret) => throw new IOException("fixture");
+        public void Clear() { }
+    }
+
     // ------------------------------------------------------------------
     // Buffered refresh
     // ------------------------------------------------------------------
