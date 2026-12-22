@@ -275,7 +275,8 @@ public sealed class ZaiAdapterTests
         adapter.SupportsUsageApi.Should().BeTrue();
         adapter.RequiresManualKey.Should().BeTrue(
             "Z.ai is API-key based — the settings window must render a key field for it (D-10)");
-        adapter.Detect().Should().Be(System.IO.File.Exists(PlanMeter.Core.Credentials.DpapiKeyStore.DefaultBlobPath),
+        // The legacy DPAPI detect pin applies on Windows; Linux keyring behavior is tested with synthetic storage.
+        if (OperatingSystem.IsWindows()) adapter.Detect().Should().Be(System.IO.File.Exists(PlanMeter.Core.Credentials.DpapiKeyStore.DefaultBlobPath),
             "Detect() is a read-only File.Exists probe of the DPAPI blob path (SEC-01)");
     }
 

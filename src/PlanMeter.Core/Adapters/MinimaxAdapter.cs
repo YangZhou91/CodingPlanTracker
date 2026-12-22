@@ -89,7 +89,9 @@ public sealed class MinimaxAdapter : IProviderAdapter
     /// the frozen <c>minimax.key.bin</c> path exactly (D-07). Never writes or mutates the
     /// credential path.
     /// </summary>
-    public bool Detect() => File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath);
+    public bool Detect() => OperatingSystem.IsWindows()
+        ? File.Exists(DpapiKeyStore.ForProvider(Id).BlobPath)
+        : CredentialStores.ForProvider(Id).Exists();
 
     /// <summary>
     /// D-04 — test-fetch BEFORE persisting the key. Called by the Save-key handler

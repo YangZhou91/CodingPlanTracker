@@ -88,6 +88,9 @@
                         Margin="0,8,0,0" />
             </StackPanel>
 
+            <Button x:Name="UpdateAvailableButton" Visibility="Collapsed" Click="Settings_Click"
+                    HorizontalAlignment="Stretch" Margin="0,6,0,0" Content="Update available" />
+
             <!-- Inline About panel (WIDGET-02 right-click menu → About PlanMeter).
                  Non-modal: a toggle-able label below the row stack, NOT a dialog. -->
             <Border x:Name="AboutPanel"
@@ -98,7 +101,7 @@
                     Margin="0,8,-8,-6"
                     Visibility="Collapsed">
                 <TextBlock x:Name="AboutText"
-                           Text="PlanMeter v1.0"
+                           Text="PlanMeter"
                            Style="{StaticResource TextBodyStyle}"
                            Foreground="{DynamicResource Brush.OnSurface.Dimmed}" />
             </Border>

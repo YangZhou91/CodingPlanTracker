@@ -125,6 +125,11 @@ public partial class SettingsWindow : Window
         _bootShortcuts = bootShortcuts ?? throw new ArgumentNullException(nameof(bootShortcuts));
 
         InitializeComponent();
+        CurrentVersionText.Text=$"Version {WindowsUpdates.Current.ToString(3)}";
+        CheckUpdateButton.IsEnabled=WindowsUpdates.Supported;
+        RenderReleaseUpdate();
+        WindowsUpdates.Changed += RenderReleaseUpdate;
+        Closed += (_,_) => { WindowsUpdates.Changed -= RenderReleaseUpdate; _updateCancellation.Cancel(); };
 
         // D-03 — one card per provider in REGISTRY order over the FULL registry (All):
         // a disabled provider still renders (with its toggle OFF) so re-enabling is one
@@ -160,6 +165,45 @@ public partial class SettingsWindow : Window
         BootToggle.Click += BootToggle_Click;
 
         Loaded += OnLoaded;
+    }
+
+    private readonly CancellationTokenSource _updateCancellation=new();
+    private bool _installingUpdate;
+    private void RenderReleaseUpdate()
+    {
+        if(_installingUpdate)return;
+        InstallUpdateButton.IsEnabled=WindowsUpdates.Available is not null;
+        UpdateStatusText.Text=WindowsUpdates.Available is { } release ? $"Version {release.Version} available" : "Check GitHub Releases";
+    }
+    private async void CheckUpdate_Click(object sender,RoutedEventArgs e)
+    {
+        CheckUpdateButton.IsEnabled=false;
+        UpdateStatusText.Text="Checking…";
+        try
+        {
+            await WindowsUpdates.CheckAsync(_updateCancellation.Token);
+            RenderReleaseUpdate();
+            if(WindowsUpdates.Available is null)UpdateStatusText.Text="No newer stable release.";
+        }
+        catch{UpdateStatusText.Text="Unable to verify latest release. Try later.";}
+        finally{CheckUpdateButton.IsEnabled=WindowsUpdates.Supported;}
+    }
+    private async void InstallUpdate_Click(object sender,RoutedEventArgs e)
+    {
+        if(_installingUpdate||WindowsUpdates.Available is not { } release)return;
+        _installingUpdate=true;CheckUpdateButton.IsEnabled=false;InstallUpdateButton.IsEnabled=false;
+        UpdateStatusText.Text="Downloading and validating…";
+        try
+        {
+            await WindowsUpdates.InstallAndStartAsync(release,_updateCancellation.Token);
+            Application.Current.Shutdown();
+        }
+        catch
+        {
+            _installingUpdate=false; CheckUpdateButton.IsEnabled=WindowsUpdates.Supported;
+            InstallUpdateButton.IsEnabled=WindowsUpdates.Available is not null;
+            UpdateStatusText.Text="Update failed. Existing version remains installed.";
+        }
     }
 
     /// <summary>

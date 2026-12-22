@@ -12,6 +12,9 @@ using PlanMeter.Core.Adapters;
 using PlanMeter.Core.Credentials;
 using PlanMeter.Core.Http;
 using PlanMeter.Core.Models;
+using PlanMeter.Core.Auth;
+using PlanMeter.Core.Polling;
+using PlanMeter.Core.Store;
 using Xunit;
 
 namespace PlanMeter.Core.Tests;
@@ -23,6 +26,7 @@ namespace PlanMeter.Core.Tests;
 /// refresh+retry budget, and the DI wiring gates (sessionSources slot + named
 /// clients) via source-text assertions.
 /// </summary>
+[Collection("ProcessEnvironment")]
 public sealed class GrokAdapterTests : IDisposable
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.UtcNow;
@@ -133,13 +137,16 @@ public sealed class GrokAdapterTests : IDisposable
         private readonly string? _valid;
         private readonly string? _forced;
 
-        public StubTokens(string? valid = "valid-token", string? forced = "refreshed-token")
+        public StubTokens(string? valid = "valid-token", string? forced = "refreshed-token", bool terminal = false)
         {
             _valid = valid;
             _forced = forced;
+            ReAuthRequired = terminal;
         }
 
         public int ForceRefreshCalls { get; private set; }
+        public bool ReAuthRequired { get; }
+        public string? RefreshFailure => null;
 
         public Task<string?> GetValidTokenAsync(CancellationToken ct = default) => Task.FromResult(_valid);
 
@@ -259,13 +266,107 @@ public sealed class GrokAdapterTests : IDisposable
     public async Task GetValidToken_null_short_circuits_to_NotLoggedIn_without_HTTP()
     {
         var handler = new QueuedBillingHandler();
-        var adapter = CreateAdapter(handler, new StubTokens(valid: null));
+        var adapter = CreateAdapter(handler, new StubTokens(valid: null, terminal: true));
 
         var result = await adapter.FetchUsageAsync("stale-peeked-token", CancellationToken.None);
 
         result.Reading.Status.Should().Be(ReadingStatus.NotLoggedIn,
             "a ReAuthRequired manager parks the fetch before any HTTP");
         handler.RequestCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Temporary_refresh_error_with_present_credential_is_not_parked()
+    {
+        var handler = new QueuedBillingHandler();
+        var adapter = CreateAdapter(handler, new StubTokens(valid: null));
+        var result = await adapter.FetchUsageAsync("previous-token");
+        result.Reading.Status.Should().Be(ReadingStatus.Error);
+        handler.RequestCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Billing_401_then_transient_refresh_error_is_not_parked()
+    {
+        var handler = new QueuedBillingHandler(
+            new QueuedBillingHandler.StubResponse(HttpStatusCode.Unauthorized, Array.Empty<byte>(), "text/html"));
+        var tokens = new StubTokens(forced: null);
+        var result = await CreateAdapter(handler, tokens).FetchUsageAsync("peeked-token");
+        result.Reading.Status.Should().Be(ReadingStatus.Error);
+        tokens.ForceRefreshCalls.Should().Be(1);
+        handler.RequestCount.Should().Be(1);
+    }
+
+    private sealed class RenewalHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var status = ++Calls == 1 ? HttpStatusCode.Forbidden : HttpStatusCode.OK;
+            return Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(status == HttpStatusCode.OK
+                    ? """{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}"""
+                    : "{}", Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task Real_manager_adapter_and_poller_recover_without_interactive_login()
+    {
+        var auth = new RenewalHandler();
+        var billing = new QueuedBillingHandler(Ok(HappyBody(20f)));
+        string dir = Path.Combine(Path.GetTempPath(), $"pm-grok-mock-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var manager = new GrokTokenManager(
+            new RenewalFactory(auth), new MemoryCredentialStore(), () => Now);
+        await manager.SaveInitialTokensAsync(new TokenSet
+        {
+            AccessToken = "old-access", RefreshToken = "old-refresh", ExpiresInSeconds = 1
+        });
+        var adapter = new GrokAdapter(new StubFactory(billing), manager);
+        var store = new UsageStore();
+        store.Register(adapter.Id);
+        var first = new TaskCompletionSource<UsageReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ok = new TaskCompletionSource<UsageReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Changed += (_, e) =>
+        {
+            var reading = store.Current(adapter.Id);
+            if (reading is null) return;
+            first.TrySetResult(reading);
+            if (reading.Status == ReadingStatus.Ok) ok.TrySetResult(reading);
+        };
+        using var cts = new CancellationTokenSource();
+        var poller = new ProviderPoller(adapter, new GrokCredentialSource(manager), store,
+            new PollIntervalSource(TimeSpan.FromMilliseconds(200)));
+        try
+        {
+            await poller.StartAsync(cts.Token);
+            var initial = await first.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            initial.Status.Should().Be(ReadingStatus.Error);
+            initial.ErrorMessage.Should().Contain("403");
+            (await ok.Task.WaitAsync(TimeSpan.FromSeconds(5))).RemainingPct.Should().Be(80);
+            poller.SessionParked.Should().BeFalse();
+            manager.ReAuthRequired.Should().BeFalse();
+            auth.Calls.Should().Be(2);
+            billing.Recorded[0].Headers["Authorization"].Should().Be("Bearer new-access");
+        }
+        finally
+        {
+            await poller.StopAsync(CancellationToken.None);
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class RenewalFactory : IHttpClientFactory
+    {
+        private readonly HttpMessageHandler _handler;
+        public RenewalFactory(HttpMessageHandler handler) => _handler = handler;
+        public HttpClient CreateClient(string name) => new(_handler, disposeHandler: false)
+        {
+            BaseAddress = new Uri(HttpExtensions.GrokAuthBaseUrl)
+        };
     }
 
     [Fact]
@@ -327,19 +428,22 @@ public sealed class GrokAdapterTests : IDisposable
     // ---- fetch: auth failures and the one-refresh-one-retry budget ----
 
     [Fact]
-    public async Task HTTP_401_refreshes_once_then_retries_once_then_NotLoggedIn()
+    public async Task HTTP_401_refreshes_once_then_retries_once_then_recovers_next_poll()
     {
         var handler = new QueuedBillingHandler(
             new QueuedBillingHandler.StubResponse(HttpStatusCode.Unauthorized, Array.Empty<byte>(), "text/html"),
-            new QueuedBillingHandler.StubResponse(HttpStatusCode.Unauthorized, Array.Empty<byte>(), "text/html"));
+            new QueuedBillingHandler.StubResponse(HttpStatusCode.Unauthorized, Array.Empty<byte>(), "text/html"),
+            Ok(HappyBody(20f)));
         var tokens = new StubTokens();
         var adapter = CreateAdapter(handler, tokens);
 
         var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
 
-        result.Reading.Status.Should().Be(ReadingStatus.NotLoggedIn);
+        result.Reading.Status.Should().Be(ReadingStatus.Error, "billing auth alone must not park a valid OAuth session");
         handler.RequestCount.Should().Be(2, "exactly one original POST + one retry");
         tokens.ForceRefreshCalls.Should().Be(1, "the refresh budget is exactly one");
+        (await adapter.FetchUsageAsync("peeked-token")).Reading.Status.Should().Be(ReadingStatus.Ok);
+        handler.RequestCount.Should().Be(3);
     }
 
     [Fact]
@@ -365,7 +469,7 @@ public sealed class GrokAdapterTests : IDisposable
     {
         var handler = new QueuedBillingHandler(
             new QueuedBillingHandler.StubResponse(HttpStatusCode.Unauthorized, Array.Empty<byte>(), "text/html"));
-        var tokens = new StubTokens(forced: null); // ReAuthRequired — refresh is dead
+        var tokens = new StubTokens(forced: null, terminal: true); // ReAuthRequired — refresh is dead
         var adapter = CreateAdapter(handler, tokens);
 
         var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
@@ -393,8 +497,8 @@ public sealed class GrokAdapterTests : IDisposable
 
         var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
 
-        result.Reading.Status.Should().Be(ReadingStatus.NotLoggedIn,
-            "grpc-status 16 is always an auth failure (trailers-only case, headers-first)");
+        result.Reading.Status.Should().Be(ReadingStatus.Error,
+            "billing-only gRPC auth denial is recoverable, not proof of OAuth revocation");
         handler.RequestCount.Should().Be(2);
         tokens.ForceRefreshCalls.Should().Be(1);
     }
@@ -428,13 +532,13 @@ public sealed class GrokAdapterTests : IDisposable
             ["grpc-message"] = "Bad-Credentials%20presented",
         };
 
-        // Matching message -> auth path (refresh + retry once; second failure parks).
+        // Matching message -> auth path (refresh + retry once; second failure remains recoverable).
         var authHandler = new QueuedBillingHandler(
             Ok(Array.Empty<byte>(), badCredentials),
             Ok(Array.Empty<byte>(), badCredentials));
         var authTokens = new StubTokens();
         var authResult = await CreateAdapter(authHandler, authTokens).FetchUsageAsync("t", CancellationToken.None);
-        authResult.Reading.Status.Should().Be(ReadingStatus.NotLoggedIn);
+        authResult.Reading.Status.Should().Be(ReadingStatus.Error);
         authTokens.ForceRefreshCalls.Should().Be(1);
 
         // Unrelated message -> deterministic Error, no refresh.
@@ -463,8 +567,8 @@ public sealed class GrokAdapterTests : IDisposable
 
         var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
 
-        result.Reading.Status.Should().Be(ReadingStatus.NotLoggedIn,
-            "grpc-status in the final trailer frame is detected and classified");
+        result.Reading.Status.Should().Be(ReadingStatus.Error,
+            "billing-only auth denial in a trailer is recoverable");
         handler.RequestCount.Should().Be(2);
         tokens.ForceRefreshCalls.Should().Be(1);
     }
