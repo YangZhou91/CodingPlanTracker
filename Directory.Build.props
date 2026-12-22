@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Candidate after the current published v1.4.0; release tags must match. -->
-    <Version>1.5.0</Version>
+    <!-- Installer candidate; release tags must match. -->
+    <Version>1.5.1</Version>
   </PropertyGroup>
 </Project>
