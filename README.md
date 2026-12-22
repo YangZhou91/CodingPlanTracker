@@ -74,3 +74,7 @@ Use the Linux Actions lane for native Xvfb smoke and packaging; Windows-native D
 ```bash
 dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
 ```
+
+### Linux version updates
+
+The Linux widget checks GitHub's public latest stable release on startup and offers **Check for updates** in Settings. A newer release is offered only when it contains the matching `PlanMeter-linux-x64.zip` asset and its GitHub SHA-256 digest. Click **Install and restart** to download, verify, stage in a new user-local version directory and launch after the current instance exits. No sudo, no in-place replacement, no provider credentials sent to GitHub; settings and Secret Service remain separate. Temporary files are cleaned on failure. Old binaries remain available; to bypass the managed update redirect and start an old binary, pass `--no-update`. This first implementation targets Linux x64; Windows release handling is unchanged. Native and published-release installation require a genuine tagged package; mock mode cannot install or contact GitHub. The tag-triggered Linux workflow builds the same version as the tag and attaches the Linux archive to the existing GitHub Release.
