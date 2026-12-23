@@ -697,7 +697,7 @@ public partial class SettingsWindow : Window
         }
     }
 
-    /// <summary>PlanMeter B title bar — drag the borderless settings window from the strip.</summary>
+    /// <summary>Drag the settings window from the left brand or non-interactive page heading.</summary>
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ButtonState == MouseButtonState.Pressed)
@@ -706,7 +706,7 @@ public partial class SettingsWindow : Window
         }
     }
 
-    /// <summary>PlanMeter B title bar — compact close control (no system chrome).</summary>
+    /// <summary>Compact close control (no horizontal title bar).</summary>
     private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
 
     /// <summary>
