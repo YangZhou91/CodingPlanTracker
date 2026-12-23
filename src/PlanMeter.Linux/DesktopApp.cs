@@ -6,6 +6,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Headless;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
@@ -61,7 +62,7 @@ internal sealed class DesktopApp : Application
         if (Program.PreviewDirectory is string previewDir) Capture(window,Path.Combine(previewDir,"widget.png"));
         using var settings = window.OpenSettingsForSmoke();
         await Task.Delay(200);
-        if (!settings.Window.IsVisible || settings.Window.ProviderCount != 5)
+        if (!settings.Window.IsVisible || settings.Window.ProviderCount != 6 || !settings.Window.IconsMatchThemeForSmoke())
             throw new InvalidOperationException("Settings window not rendered.");
         settings.Window.ExerciseStartupForSmoke();
         await settings.Window.ExerciseSettingsForSmoke();
@@ -70,6 +71,7 @@ internal sealed class DesktopApp : Application
         if(Program.PreviewDirectory is string lightDir)
         {
             settings.Window.SetThemeForSmoke(true);
+            if(!settings.Window.IconsMatchThemeForSmoke())throw new InvalidOperationException("Provider icons did not update with theme.");
             foreach(var page in SettingsPresentation.Pages){settings.Window.SelectPageForSmoke(page);await Task.Delay(100);Capture(settings.Window,Path.Combine(lightDir,$"settings-light-{page.ToString().ToLowerInvariant()}.png"));}
         }
         runtime.SetProvider("grok", false);
@@ -78,8 +80,26 @@ internal sealed class DesktopApp : Application
         runtime.SetProvider("grok", true);
         window.Rebuild();
         if (window.RowCount != 5) throw new InvalidOperationException("Enable did not restore row.");
+        if (runtime.Registry.IsEnabled(CommandCodeAdapter.Provider))
+            throw new InvalidOperationException("Command Code must be opt-in.");
+        runtime.SetProvider(CommandCodeAdapter.Provider, true);
+        var commandCode = runtime.Registry.Get(CommandCodeAdapter.Provider)
+            ?? throw new InvalidOperationException("Command Code not registered.");
+        if (!(await runtime.SaveKeyAsync(commandCode, "synthetic-command-code-key")).Contains("Mock key verified"))
+            throw new InvalidOperationException("Command Code mock key verification failed.");
+        await runtime.Pollers[CommandCodeAdapter.Provider].RefreshNowAsync();
+        window.Rebuild();
+        if (window.RowCount != 6 || runtime.Readings.Current(CommandCodeAdapter.Provider)?.HasFigure != true)
+            throw new InvalidOperationException("Command Code mock row not working.");
+        if (Program.PreviewDirectory is string cmdDir) Capture(window,Path.Combine(cmdDir,"widget-commandcode.png"));
+        await runtime.ClearKeyAsync(CommandCodeAdapter.Provider);
+        if (runtime.Secrets[CommandCodeAdapter.Provider].Exists())
+            throw new InvalidOperationException("Command Code key not cleared.");
+        runtime.SetProvider(CommandCodeAdapter.Provider, false);
+        window.Rebuild();
+        if (window.RowCount != 5) throw new InvalidOperationException("Command Code opt-out failed.");
         if (!await runtime.RefreshAsync()) throw new InvalidOperationException("Refresh blocked unexpectedly.");
-        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok startup_toggle=ok mock_only=true settings_pages=4");
+        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=6 commandcode_opt_in_out_key=ok icons=6 theme_icons=ok disable_enable=ok refresh=ok update_discovery=ok startup_toggle=ok mock_only=true settings_pages=4");
         settings.Window.Close();
         desktop.Shutdown(0);
     }
@@ -163,7 +183,7 @@ internal sealed class WidgetWindow : Window
         {
             var reading = _runtime.Readings.Current(adapter.Id);
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("88,65,*,43,34"), ColumnSpacing = 4, MinHeight = 26 };
-            var name = new TextBlock {Text = adapter.DisplayName, FontSize = 11, VerticalAlignment = VerticalAlignment.Center};
+            var name = new TextBlock {Text = adapter.Id == CommandCodeAdapter.Provider ? "Cmd · Beta" : adapter.DisplayName, FontSize = 11, VerticalAlignment = VerticalAlignment.Center};
             row.Children.Add(name);
             bool stale = reading?.Status == ReadingStatus.Error && _runtime.Readings.LastSuccessful(adapter.Id) is not null;
             var picture = stale ? _runtime.Readings.LastSuccessful(adapter.Id) : reading;
@@ -185,7 +205,7 @@ internal sealed class WidgetWindow : Window
             Grid.SetColumn(bar,1);Grid.SetColumn(label,2);Grid.SetColumn(chip,3);Grid.SetColumn(reset,4);
             row.Children.Add(bar);row.Children.Add(label);row.Children.Add(chip);row.Children.Add(reset);
             var tip = picture?.AllWindows?.Select(w => QuotaRowFormatter.FormatTooltipLine(w, DateTimeOffset.UtcNow)) ?? [];
-            ToolTip.SetTip(row, string.Join("\n", new[] {adapter.DisplayName, reading?.ErrorMessage ?? "", stale ? "Last known reading (stale)" : ""}.Concat(tip).Where(x=>!string.IsNullOrWhiteSpace(x))));
+            ToolTip.SetTip(row, string.Join("\n", new[] {adapter.DisplayName, adapter.Id == CommandCodeAdapter.Provider ? "Experimental quota API (personal plan)" : "", reading?.ErrorMessage ?? "", stale ? "Last known reading (stale)" : ""}.Concat(tip).Where(x=>!string.IsNullOrWhiteSpace(x))));
             _rows.Children.Add(row);
         }
     }
@@ -230,6 +250,8 @@ internal sealed class SettingsWindow : Window
 {
     private readonly DesktopRuntime _runtime;
     private readonly CancellationTokenSource _close = new();
+    private readonly Dictionary<ProviderId,Image> _providerMarks = new();
+    private readonly Dictionary<string,Bitmap> _markCache = new(StringComparer.Ordinal);
     private StackPanel _root=null!;
     private readonly Dictionary<SettingsPage,StackPanel> _pages=new();
     private readonly Dictionary<SettingsPage,Button> _nav=new();
@@ -247,7 +269,38 @@ internal sealed class SettingsWindow : Window
         foreach(var p in SettingsPresentation.Palette(_runtime.Settings.Theme!="light"))
             if(_palette.TryGetValue(p.Key,out var brush))brush.Color=Color.Parse(p.Value);else _palette[p.Key]=new SolidColorBrush(Color.Parse(p.Value));
         foreach(var p in _nav){bool selected=p.Key==_selected;p.Value.Background=B(selected?"AccentTint":"Rail");p.Value.Foreground=B(selected?"AccentText":"Ink");p.Value.FontWeight=selected?FontWeight.SemiBold:FontWeight.Normal;_navMarkers[p.Key].IsVisible=selected;}
+        foreach(var pair in _providerMarks) pair.Value.Source=LoadProviderMark(pair.Key);
     }
+
+    private Bitmap? LoadProviderMark(ProviderId id)
+    {
+        bool dark=_runtime.Settings.Theme!="light";
+        var variant=ProviderBrandIcons.Variant(id,dark);
+        if(variant is null) return null;
+        if(_markCache.TryGetValue(variant,out var cached)) return cached;
+        using var png=ProviderBrandIcons.OpenPng(id,dark);
+        if(png is null) return null;
+        var bitmap=new Bitmap(png);_markCache.Add(variant,bitmap);return bitmap;
+    }
+
+    private Control CreateProviderIdentity(IProviderAdapter adapter)
+    {
+        var source=LoadProviderMark(adapter.Id);
+        if(source is not null)
+        {
+            var mark=new Image{Width=28,Height=28,Source=source,Stretch=Stretch.Uniform,
+                HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+            AutomationProperties.SetName(mark,adapter.DisplayName+" brand icon");
+            _providerMarks[adapter.Id]=mark;
+            return new Border{Width=36,Height=36,Child=mark,VerticalAlignment=VerticalAlignment.Center};
+        }
+        var initial=Label(adapter.DisplayName[..1].ToUpperInvariant(),17,true);
+        initial.HorizontalAlignment=HorizontalAlignment.Center;initial.Foreground=B("AccentText");
+        return new Border{Width=36,Height=36,CornerRadius=new CornerRadius(9),Background=B("AccentTint"),Child=initial};
+    }
+    internal bool IconsMatchThemeForSmoke()=>_providerMarks.Count==6 && _providerMarks.All(p=>
+        ReferenceEquals(p.Value.Source,LoadProviderMark(p.Key)) && p.Value.Source is not null);
+
     private TextBlock Label(string text,int size=13,bool bold=false,bool muted=false)=>new(){Text=text,FontSize=size,Foreground=B(muted?"Muted":"Ink"),FontWeight=bold?FontWeight.SemiBold:FontWeight.Normal,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
     private Border Card(Control content)=>new(){Child=content,Padding=new Thickness(18),Background=B("Surface"),BorderBrush=B("Border"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10)};
     private Button Btn(string text,bool primary=false)=>new(){Content=text,Padding=new Thickness(10,6),MinHeight=32,CornerRadius=new CornerRadius(6),Background=B(primary?"Accent":"Surface"),Foreground=B(primary?"White":"Ink"),BorderBrush=B("Border"),BorderThickness=new Thickness(1)};
@@ -265,7 +318,7 @@ internal sealed class SettingsWindow : Window
     private ComboBox? _testInterval,_testTheme;
     private ToggleSwitch? _testProxy;
     private TextBox? _testAddress;
-    private Func<Task>? _testKey;
+    private Func<Task>? _testKey, _testCommandCodeKey;
     internal async Task ExerciseSettingsForSmoke()
     {
         if(!_runtime.Mock)throw new InvalidOperationException("Mock-only test.");
@@ -285,7 +338,9 @@ internal sealed class SettingsWindow : Window
         _testProxy.IsChecked=originalProxy;_testProxy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
         if(_runtime.Proxy.Enabled!=originalProxy)throw new InvalidOperationException("Proxy did not restore.");
         if(_testKey is null)throw new InvalidOperationException("Key editor unavailable.");
-        await _testKey();SelectPageForSmoke(SettingsPage.Providers);
+        await _testKey();
+        if (_testCommandCodeKey is null) throw new InvalidOperationException("Command Code key editor unavailable.");
+        await _testCommandCodeKey();SelectPageForSmoke(SettingsPage.Providers);
     }
     private void SelectPage(SettingsPage page)
     {
@@ -312,6 +367,7 @@ internal sealed class SettingsWindow : Window
     {
         _runtime=runtime;Palette();Title="PlanMeter Settings";Width=1050;Height=690;MinWidth=680;MinHeight=420;
         Resources["SystemAccentColor"]=Color.Parse(SettingsPresentation.Palette(_runtime.Settings.Theme!="light")["Accent"]);Background=B("Surface");WindowStartupLocation=WindowStartupLocation.CenterOwner;Closing+=(_,_)=>_close.Cancel();
+        Closed+=(_,_)=>{foreach(var bitmap in _markCache.Values)bitmap.Dispose();_markCache.Clear();_providerMarks.Clear();};
         var columns=new Grid{ColumnDefinitions=new ColumnDefinitions("205,*")};
         var rail=new DockPanel{Margin=new Thickness(14,18)};
         var footer=new StackPanel{Spacing=5,Margin=new Thickness(10,0)};
@@ -414,9 +470,8 @@ internal sealed class SettingsWindow : Window
     {
         ProviderCount++;
         var card=new StackPanel{Spacing=6};var row=Table();var identity=new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,VerticalAlignment=VerticalAlignment.Center};
-        var initial=Label(adapter.DisplayName[..1].ToUpperInvariant(),17,true);initial.HorizontalAlignment=HorizontalAlignment.Center;initial.Foreground=B("AccentText");
-        identity.Children.Add(new Border{Width=36,Height=36,CornerRadius=new CornerRadius(9),Background=B("AccentTint"),Child=initial});
-        var titles=new StackPanel{Spacing=3};titles.Children.Add(Label(adapter.DisplayName,14,true));titles.Children.Add(Label(adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?"API key":"Local CLI",12,muted:true));identity.Children.Add(titles);row.Children.Add(identity);
+        identity.Children.Add(CreateProviderIdentity(adapter));
+        var titles=new StackPanel{Spacing=3};titles.Children.Add(Label(adapter.DisplayName,14,true));titles.Children.Add(Label(adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?(adapter.Id == CommandCodeAdapter.Provider ? "API key (Beta)" : "API key"):"Local CLI",12,muted:true));identity.Children.Add(titles);row.Children.Add(identity);
         var status=Label("",12,true);var badge=new Border{Child=status,Padding=new Thickness(9,5),CornerRadius=new CornerRadius(12),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Left};At(row,badge,1);
         void RefreshStatus(){bool saved=false;string label;try{if(adapter.SupportsOAuthLogin){saved=_runtime.GrokManager?.HasStoredToken==true;label=saved?"Logged in":"Not logged in";}else if(adapter.RequiresManualKey){saved=_runtime.Secrets[adapter.Id].Exists();label=saved?"Key saved":"No key";}else{saved=true;label="Local session";}}catch{label="Unavailable";}status.Text=label;status.Foreground=B(saved?"AccentText":"Muted");badge.Background=B(saved?"AccentTint":"Panel");}
         RefreshStatus();
@@ -438,7 +493,8 @@ internal sealed class SettingsWindow : Window
             save.Click+=async (_,_)=>{save.IsEnabled=cancel.IsEnabled=edit.IsEnabled=more.IsEnabled=false;try{Message(await _runtime.SaveKeyAsync(adapter,key.Text??""));RefreshStatus();if(feedback.Text!.StartsWith("Key verified")||feedback.Text=="Mock key verified in memory.")editor.IsVisible=false;}catch{Message("Key not saved: provider or keyring unavailable.");}finally{key.Text="";save.IsEnabled=cancel.IsEnabled=edit.IsEnabled=more.IsEnabled=true;}};
             clear.Click+=async (_,_)=>{clear.IsEnabled=no.IsEnabled=edit.IsEnabled=more.IsEnabled=false;try{await _runtime.ClearKeyAsync(adapter.Id);Message("Cleared");confirmation.IsVisible=false;}catch{Message("Clear not confirmed.");}finally{RefreshStatus();clear.IsEnabled=no.IsEnabled=edit.IsEnabled=more.IsEnabled=true;}};
             card.Children.Add(editor);card.Children.Add(confirmation);
-            if(_runtime.Mock&&_testKey is null)_testKey=async ()=>{
+            if(_runtime.Mock&&(_testKey is null||adapter.Id == CommandCodeAdapter.Provider)){
+            Func<Task> exerciseKey=async ()=>{
                 SelectPageForSmoke(SettingsPage.Providers);edit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
                 if(!editor.IsVisible||!string.IsNullOrEmpty(key.Text)||key.PasswordChar!='●')throw new InvalidOperationException("Key editor is not blank and masked.");
                 key.Text="synthetic-fixture-key";SelectPageForSmoke(SettingsPage.General);SelectPageForSmoke(SettingsPage.Providers);
@@ -455,6 +511,8 @@ internal sealed class SettingsWindow : Window
                 for(int i=0;i<100&&!clear.IsEnabled;i++)await Task.Delay(20);
                 if(confirmation.IsVisible||_runtime.Secrets[adapter.Id].Exists()||status.Text!="No key")throw new InvalidOperationException("Mock clear did not update authorization.");
             };
+            if(adapter.Id == CommandCodeAdapter.Provider) _testCommandCodeKey=exerciseKey; else _testKey=exerciseKey;
+            }
         }
         else if(adapter.SupportsOAuthLogin)
         {
@@ -491,6 +549,6 @@ internal sealed class SettingsWindow : Window
         general.Children.Add(SettingCard("Polling","Polling interval","Changes take effect on the next scheduled poll.",cadence));general.Children.Add(SettingCard("Appearance","Theme","Applies immediately. Saved for the next launch.",theme));
         var prox=new StackPanel{Spacing=12};prox.Children.Add(Label("HTTP proxy",16,true));var pr=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};var text=new StackPanel{Spacing=5};text.Children.Add(Label("Use HTTP proxy",13,true));text.Children.Add(Label("Route selected providers through your local proxy.",12,muted:true));pr.Children.Add(text);At(pr,proxy,1);prox.Children.Add(pr);
         var ar=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};ar.Children.Add(Label("Proxy address",13,true));At(ar,addr,1);prox.Children.Add(ar);network.Children.Add(Card(prox));
-        var info=new StackPanel{Spacing=9};info.Children.Add(Label("Routing overview",16,true));info.Children.Add(routing);info.Children.Add(Label("Codex, Grok, OpenCode GO",12,muted:true));info.Children.Add(Label("Always direct",13,true));info.Children.Add(Label("Z.ai, MiniMax",12,muted:true));network.Children.Add(Card(info));network.Children.Add(Label("Default address for Clash: 127.0.0.1:7897.",12,muted:true));Sync();
+        var info=new StackPanel{Spacing=9};info.Children.Add(Label("Routing overview",16,true));info.Children.Add(routing);info.Children.Add(Label("Codex, Grok, OpenCode GO, Command Code",12,muted:true));info.Children.Add(Label("Always direct",13,true));info.Children.Add(Label("Z.ai, MiniMax",12,muted:true));network.Children.Add(Card(info));network.Children.Add(Label("Default address for Clash: 127.0.0.1:7897.",12,muted:true));Sync();
     }
 }

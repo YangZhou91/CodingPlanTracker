@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Settings sidebar polish candidate; release tags must match. -->
-    <Version>1.6.1</Version>
+    <!-- Command Code experimental quota candidate; release tags must match. -->
+    <Version>1.7.0</Version>
   </PropertyGroup>
 </Project>

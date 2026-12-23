@@ -59,6 +59,12 @@ public static class HttpExtensions
     /// The Codex on-demand usage endpoint constants. GET chatgpt.com/backend-api/wham/usage
     /// with the local Codex CLI session token. Host is already on <see cref="ProviderAllowedHosts"/>.
     /// </summary>
+    public const string CommandCodeClientName = "commandcode";
+    public const string CommandCodeBaseUrl = "https://api.commandcode.ai/";
+    public const string CommandCodeCreditsPath = "alpha/billing/credits";
+    public static readonly TimeSpan CommandCodeTimeout = TimeSpan.FromSeconds(15);
+    public const long CommandCodeMaxResponseBytes = 256 * 1024;
+
     public const string CodexClientName = "codex";
 
     public const string CodexBaseUrl = "https://chatgpt.com/";
@@ -106,7 +112,7 @@ public static class HttpExtensions
     /// set, never a second AllowListOptions binding. <see cref="AddPlanMeterProviderClient"/>
     /// validates every requested host against this array at registration time.
     /// </summary>
-    public static readonly string[] ProviderAllowedHosts = { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai" };
+    public static readonly string[] ProviderAllowedHosts = { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai", "api.commandcode.ai" };
 
     /// <summary>
     /// Upper bound on the response header read. SEC-02 defence-in-depth: a hostile or
@@ -164,6 +170,15 @@ public static class HttpExtensions
     /// and the conservative Polly retry policy. Host is <c>chatgpt.com</c> (already in the
     /// six-host set) — this method must not grow <see cref="ProviderAllowedHosts"/>.
     /// </summary>
+    public static IServiceCollection AddPlanMeterCommandCodeClient(this IServiceCollection services)
+    {
+        AddPlanMeterProviderClient(services, CommandCodeClientName, CommandCodeBaseUrl,
+            CommandCodeTimeout, useProxy: true, "api.commandcode.ai");
+        services.AddHttpClient(CommandCodeClientName, client =>
+            client.MaxResponseContentBufferSize = CommandCodeMaxResponseBytes);
+        return services;
+    }
+
     public static IServiceCollection AddPlanMeterCodexClient(this IServiceCollection services)
     {
         if (services is null)

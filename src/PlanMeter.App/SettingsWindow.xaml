@@ -218,7 +218,7 @@
                         <Border Style="{StaticResource SettingsCard}"><StackPanel>
                             <TextBlock Text="Routing overview" Style="{StaticResource SettingsSection}"/><Separator Margin="0,0,0,12"/>
                             <TextBlock x:Name="ProxyRoutingTitle" Text="Through HTTP proxy" FontWeight="SemiBold"/>
-                            <TextBlock Text="Codex, Grok, OpenCode GO" Style="{StaticResource SettingsMuted}" Margin="0,5,0,0"/>
+                            <TextBlock Text="Codex, Grok, OpenCode GO, Command Code" Style="{StaticResource SettingsMuted}" Margin="0,5,0,0"/>
                             <Separator Margin="0,13,0,10"/><TextBlock Text="Always direct" FontWeight="SemiBold"/>
                             <TextBlock Text="Z.ai, MiniMax" Style="{StaticResource SettingsMuted}" Margin="0,5,0,0"/>
                         </StackPanel></Border>

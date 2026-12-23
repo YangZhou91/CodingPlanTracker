@@ -206,6 +206,7 @@ public partial class App : Application
                 // SEC-02 + SEC-03 + Polly on the named "opencode" HttpClient (08-01 OPC-02 —
                 // the Phase-7 allow-list capability becomes traffic).
                 services.AddPlanMeterOpenCodeClient();
+                services.AddPlanMeterCommandCodeClient();
 
                 // SEC-02 + SEC-03 + Polly on the named "codex" HttpClient (09-01 CODEX-02 —
                 // the host is already on the six-host allow-list; this does not grow it).
@@ -298,6 +299,7 @@ public partial class App : Application
                     new OpenCodeAdapter(_deferredHttpClientFactory),
                     new MinimaxAdapter(_deferredHttpClientFactory),
                     new CodexAdapter(_deferredHttpClientFactory),
+                    new CommandCodeAdapter(_deferredHttpClientFactory),
                 };
                 services.AddSingleton<ZaiAdapter>(_ => (ZaiAdapter)providers[0]);
                 services.AddSingleton<GrokAdapter>(_ => (GrokAdapter)providers[1]);
@@ -316,7 +318,8 @@ public partial class App : Application
                     // by the set.
                     var configStore = sp.GetRequiredService<ConfigStore>();
                     ConfigData? startup = configStore.TryRead(configStore.DefaultConfigPath);
-                    return new ProviderRegistry(providers, startup?.EnabledProviders);
+                    return new ProviderRegistry(providers, startup?.EnabledProviders ??
+                        providers.Where(p => p.Id != CommandCodeAdapter.Provider).Select(p => p.Id).ToArray());
                 });
 
                 // D-15 — one poller per USAGE-API provider, each with its own credential

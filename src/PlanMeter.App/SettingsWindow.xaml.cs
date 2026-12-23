@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using PlanMeter.Core.Adapters;
 using PlanMeter.Core.Auth;
@@ -75,6 +76,8 @@ public partial class SettingsWindow : Window
     /// combo pre-selects and writes it; every ConfigData write carries Current so a
     /// toggle/interval write never clobbers the user's theme (T-15-02).</summary>
     private readonly ThemeSource _themeSource;
+    private readonly Dictionary<ProviderId,Image> _providerMarks = new();
+    private readonly Dictionary<string,BitmapSource> _markCache = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Live explicit HTTP proxy (Clash mixed-port by default). The Proxy card
@@ -187,6 +190,43 @@ public partial class SettingsWindow : Window
     {
         foreach(var pair in SettingsPresentation.Palette(_themeSource.IsDark))
             Resources["Settings."+pair.Key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(pair.Value));
+        foreach (var pair in _providerMarks)
+            pair.Value.Source = LoadProviderMark(pair.Key);
+    }
+
+    private BitmapSource? LoadProviderMark(ProviderId id)
+    {
+        string? variant = ProviderBrandIcons.Variant(id, _themeSource.IsDark);
+        if (variant is null) return null;
+        if (_markCache.TryGetValue(variant, out var cached)) return cached;
+        using var stream = ProviderBrandIcons.OpenPng(id, _themeSource.IsDark);
+        if (stream is null) return null;
+        var mark = new BitmapImage();
+        mark.BeginInit(); mark.CacheOption = BitmapCacheOption.OnLoad; mark.StreamSource = stream; mark.EndInit();
+        mark.Freeze();
+        _markCache.Add(variant, mark);
+        return mark;
+    }
+
+    private FrameworkElement CreateProviderIdentity(IProviderAdapter adapter)
+    {
+        var source = LoadProviderMark(adapter.Id);
+        if (source is not null)
+        {
+            var mark = new Image { Width=28, Height=28, Source=source, Stretch=Stretch.Uniform,
+                HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center,
+                IsHitTestVisible=false };
+            AutomationProperties.SetName(mark, adapter.DisplayName + " brand icon");
+            _providerMarks[adapter.Id] = mark;
+            return new Border { Width=36, Height=36, Margin=new Thickness(0,0,10,0),
+                Child=mark, VerticalAlignment=VerticalAlignment.Center };
+        }
+        var text = new TextBlock { Text=adapter.DisplayName[..1].ToUpperInvariant(), FontSize=17, FontWeight=FontWeights.Bold,
+            HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center };
+        text.SetResourceReference(TextBlock.ForegroundProperty,"Settings.AccentText");
+        var fallback = new Border { Width=36, Height=36, CornerRadius=new CornerRadius(9), Margin=new Thickness(0,0,10,0), Child=text };
+        fallback.SetResourceReference(Border.BackgroundProperty,"Settings.AccentTint");
+        return fallback;
     }
     private void UpdateEnabledCount() => EnabledCountText.Text = $"{_registry.Enabled.Count()} of {_registry.All.Count()} enabled";
     private void RefreshRoutingLabel() => ProxyRoutingTitle.Text = _proxySource.Enabled ? "Through HTTP proxy" : "Direct (proxy disabled)";
@@ -777,15 +817,10 @@ public partial class SettingsWindow : Window
             header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(72) });
             header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(138) });
             var provider = new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center };
-            var monogram = new Border { Width=36, Height=36, CornerRadius=new CornerRadius(9), Margin=new Thickness(0,0,10,0),
-                Child=new TextBlock { Text=adapter.DisplayName.Substring(0,1).ToUpperInvariant(), FontSize=17, FontWeight=FontWeights.Bold,
-                    HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center } };
-            monogram.SetResourceReference(Border.BackgroundProperty,"Settings.AccentTint");
-            ((TextBlock)monogram.Child).SetResourceReference(TextBlock.ForegroundProperty,"Settings.AccentText");
-            provider.Children.Add(monogram);
+            provider.Children.Add(owner.CreateProviderIdentity(adapter));
             var titles=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
             titles.Children.Add(new TextBlock {Text=adapter.DisplayName, FontWeight=FontWeights.SemiBold});
-            titles.Children.Add(new TextBlock {Text=adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?"API key":"Local CLI", Style=(Style)owner.FindResource("SettingsMuted")});
+            titles.Children.Add(new TextBlock {Text=adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?(adapter.Id == CommandCodeAdapter.Provider ? "API key (Beta)" : "API key"):"Local CLI", Style=(Style)owner.FindResource("SettingsMuted")});
             provider.Children.Add(titles); header.Children.Add(provider);
             var toggle=new ToggleButton {Style=(Style)owner.FindResource("SettingsSwitch"),IsChecked=owner._registry.IsEnabled(adapter.Id),
                 HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center};
@@ -1077,11 +1112,11 @@ public partial class SettingsWindow : Window
                 {
                     case ReadingStatus.NotLoggedIn:
                         // 401 — show inline validation error, do NOT store, keep edit block open.
-                        ShowInlineError($"{_adapter.DisplayName} keys look like {KeyShape()} — check the key and try again.");
+                        ShowInlineError(_adapter.Id == CommandCodeAdapter.Provider ? "Command Code rejected the API key. Verify it in Studio." : $"{_adapter.DisplayName} keys look like {KeyShape()} — check the key and try again.");
                         break;
 
                     case ReadingStatus.Error:
-                        ShowInlineError($"Couldn't reach {_adapter.DisplayName}. Check your connection and try again.");
+                        ShowInlineError(_adapter.Id == CommandCodeAdapter.Provider ? reading.ErrorMessage ?? "Command Code quota unavailable." : $"Couldn't reach {_adapter.DisplayName}. Check your connection and try again.");
                         break;
 
                     case ReadingStatus.Ok:

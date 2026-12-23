@@ -54,7 +54,7 @@ internal sealed class DesktopRuntime : IDisposable
         // Linux does not assume a Windows Clash instance exists. Explicit setting remains supported.
         Proxy.Seed(Settings.UseProxy ?? false, Settings.ProxyAddress);
 
-        ProviderId[] ids = ["zai", "grok", "opencode", "minimax", "codex"];
+        ProviderId[] ids = ["zai", "grok", "opencode", "minimax", "codex", "commandcode"];
         Secrets = ids.ToDictionary(id => id, id => mock ? (ICredentialStore)new FixtureStore() : CredentialStores.ForProvider(id));
         IReadOnlyList<IProviderAdapter> providers;
         if (mock)
@@ -66,6 +66,7 @@ internal sealed class DesktopRuntime : IDisposable
                 new FixtureAdapter("opencode", "OpenCode GO", 12, WindowKind.Weekly, true),
                 new FixtureAdapter("minimax", "MiniMax", 95, WindowKind.Monthly, true),
                 new FixtureAdapter("codex", "Codex", 50, WindowKind.Weekly, false),
+                new FixtureAdapter("commandcode", "Command Code", 59, WindowKind.Weekly, true),
             };
         }
         else
@@ -74,7 +75,7 @@ internal sealed class DesktopRuntime : IDisposable
             services.AddLogging();
             services.AddSingleton(Proxy);
             services.AddPlanMeterZaiClient().AddPlanMeterGrokAuthClient().AddPlanMeterGrokBillingClient()
-                .AddPlanMeterOpenCodeClient().AddPlanMeterMinimaxClient().AddPlanMeterCodexClient();
+                .AddPlanMeterOpenCodeClient().AddPlanMeterMinimaxClient().AddPlanMeterCodexClient().AddPlanMeterCommandCodeClient();
             _services = services.BuildServiceProvider();
             var factory = _services.GetRequiredService<IHttpClientFactory>();
             GrokManager = new GrokTokenManager(factory, Secrets["grok"]);
@@ -82,10 +83,11 @@ internal sealed class DesktopRuntime : IDisposable
             providers = new IProviderAdapter[]
             {
                 new ZaiAdapter(factory), new GrokAdapter(factory, GrokManager),
-                new OpenCodeAdapter(factory), new MinimaxAdapter(factory), new CodexAdapter(factory)
+                new OpenCodeAdapter(factory), new MinimaxAdapter(factory), new CodexAdapter(factory), new CommandCodeAdapter(factory)
             };
         }
-        Registry = new ProviderRegistry(providers, Settings.EnabledProviders);
+        Registry = new ProviderRegistry(providers, Settings.EnabledProviders ??
+            providers.Where(p => p.Id != CommandCodeAdapter.Provider).Select(p => p.Id).ToArray());
         var pollers = new Dictionary<ProviderId, ProviderPoller>();
         foreach (var adapter in providers)
         {
@@ -153,7 +155,8 @@ internal sealed class DesktopRuntime : IDisposable
         var secret = Secrets[adapter.Id];
         if (!secret.IsAvailable) return "Linux keyring unavailable; nothing saved. Install libsecret-tools and unlock session keyring.";
         var reading = await adapter.TestFetchAsync(key, _stop.Token);
-        if (!reading.HasFigure) return "Key not verified; nothing saved.";
+        if (!reading.HasFigure) return adapter.Id == CommandCodeAdapter.Provider && !string.IsNullOrEmpty(reading.ErrorMessage)
+            ? $"{reading.ErrorMessage} Nothing saved." : "Key not verified; nothing saved.";
         await Task.Run(() => secret.Protect(key), _stop.Token);
         Pollers[adapter.Id].ClearSessionPark();
         await Pollers[adapter.Id].RefreshNowAsync(_stop.Token);

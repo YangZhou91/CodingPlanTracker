@@ -24,6 +24,7 @@ public sealed class ProviderClientProxyTests
     [InlineData(HttpExtensions.GrokAuthClientName, true)]
     [InlineData(HttpExtensions.GrokBillingClientName, true)]
     [InlineData(HttpExtensions.OpenCodeClientName, true)]
+    [InlineData(HttpExtensions.CommandCodeClientName, true)]
     public void Named_provider_client_UseProxy_matches_direct_vs_proxied_hosts(
         string clientName,
         bool expectedUseProxy)
@@ -63,6 +64,7 @@ public sealed class ProviderClientProxyTests
         GetPrimaryHandler(provider, HttpExtensions.GrokAuthClientName).Proxy.Should().BeSameAs(source);
         GetPrimaryHandler(provider, HttpExtensions.GrokBillingClientName).Proxy.Should().BeSameAs(source);
         GetPrimaryHandler(provider, HttpExtensions.OpenCodeClientName).Proxy.Should().BeSameAs(source);
+        GetPrimaryHandler(provider, HttpExtensions.CommandCodeClientName).Proxy.Should().BeSameAs(source);
         GetPrimaryHandler(provider, HttpExtensions.ZaiClientName).Proxy.Should().BeNull();
         GetPrimaryHandler(provider, HttpExtensions.MinimaxClientName).Proxy.Should().BeNull();
     }
@@ -105,6 +107,7 @@ public sealed class ProviderClientProxyTests
         services.AddPlanMeterGrokAuthClient();
         services.AddPlanMeterGrokBillingClient();
         services.AddPlanMeterOpenCodeClient();
+        services.AddPlanMeterCommandCodeClient();
         return services.BuildServiceProvider();
     }
 

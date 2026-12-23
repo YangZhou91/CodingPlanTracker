@@ -98,8 +98,8 @@ public sealed class CodexAdapterTests : IDisposable
         HttpExtensions.CodexBaseUrl.Should().Be("https://chatgpt.com/");
         HttpExtensions.CodexUsagePath.Should().Be("backend-api/wham/usage");
         HttpExtensions.CodexTimeout.Should().Be(TimeSpan.FromSeconds(15));
-        HttpExtensions.ProviderAllowedHosts.Should().HaveCount(6,
-            "AddPlanMeterCodexClient must not grow the six-host set");
+        HttpExtensions.ProviderAllowedHosts.Should().HaveCount(7,
+            "the explicitly reviewed set includes Command Code; Codex adds no additional hosts");
         HttpExtensions.ProviderAllowedHosts.Should().Contain("chatgpt.com");
     }
 
