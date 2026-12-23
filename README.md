@@ -8,6 +8,21 @@ A compact, always-on-top Windows widget for **LLM coding-plan quota**. See how m
 
 Each row is one plan. The bar is **remaining quota**. The chip is the window that is binding right now (`5H` / `WEEK` / `MONTH`). The number beside it is when that window resets.
 
+## Settings preview
+
+Manage provider connections, visibility, general preferences, networking and automatic updates in the full-height Settings sidebar.
+
+![PlanMeter 1.7.0 Settings, Providers page in dark mode](docs/settings-providers-dark.png)
+
+<details>
+<summary>Light theme</summary>
+
+![PlanMeter 1.7.0 Settings, Providers page in light mode](docs/settings-providers-light.png)
+
+</details>
+
+Actual native Linux desktop screenshots of version 1.7.0 in mock mode; no real account credentials or quota data are shown.
+
 ## Providers
 
 | Provider | How it authenticates |
