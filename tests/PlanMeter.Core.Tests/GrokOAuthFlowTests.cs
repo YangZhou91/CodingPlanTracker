@@ -391,14 +391,14 @@ public sealed class GrokOAuthFlowTests
         HttpExtensions.GrokAuthTimeout.Should().Be(TimeSpan.FromSeconds(15));
 
         HttpExtensions.GrokBillingClientName.Should().Be("grok-billing");
-        HttpExtensions.GrokBillingBaseUrl.Should().Be("https://grok.com/");
+        HttpExtensions.GrokBillingBaseUrl.Should().Be("https://cli-chat-proxy.grok.com/");
         HttpExtensions.GrokBillingTimeout.Should().Be(TimeSpan.FromSeconds(15));
-        HttpExtensions.GrokBillingPath.Should().Be("grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig");
+        HttpExtensions.GrokBillingPath.Should().Be("v1/billing?format=credits");
 
         HttpExtensions.ProviderAllowedHosts.Should().BeEquivalentTo(new[]
         {
-            "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "grok.com", "opencode.ai",
-        }, "both grok hosts were ALREADY pinned in Phase 7 — this plan must not grow the array");
+            "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai",
+        }, "Phase 6 replaces the obsolete web host with the exact CLI billing host");
 
         var services = new ServiceCollection();
         services.AddPlanMeterGrokAuthClient();
@@ -409,7 +409,7 @@ public sealed class GrokOAuthFlowTests
         factory.CreateClient(HttpExtensions.GrokAuthClientName).BaseAddress
             .Should().Be(new Uri("https://auth.x.ai/"));
         factory.CreateClient(HttpExtensions.GrokBillingClientName).BaseAddress
-            .Should().Be(new Uri("https://grok.com/"));
+            .Should().Be(new Uri("https://cli-chat-proxy.grok.com/"));
     }
 
     // ------------------------------------------------------------------

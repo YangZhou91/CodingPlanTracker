@@ -80,17 +80,14 @@ public static class HttpExtensions
     public static readonly TimeSpan GrokAuthTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// The Grok billing gRPC-web endpoint constants (GROK-02). Host <c>grok.com</c> was
-    /// pinned onto <see cref="ProviderAllowedHosts"/> in Phase 7 — the array stays at six
-    /// hosts. The path is the reference-verified connect-RPC method
-    /// (<c>package.Service/Method</c>); requests POST an empty 5-byte gRPC-web frame
-    /// with browser-fidelity headers (built in 10-02's adapter / 10-01's live tracer).
+    /// Grok Build CLI credits endpoint, used by the upstream billing extension.
+    /// This replaces the web gRPC endpoint that returned 403 for valid OAuth on CS04.
     /// </summary>
     public const string GrokBillingClientName = "grok-billing";
 
-    public const string GrokBillingBaseUrl = "https://grok.com/";
+    public const string GrokBillingBaseUrl = "https://cli-chat-proxy.grok.com/";
 
-    public const string GrokBillingPath = "grok_api_v2.GrokBuildBilling/GetGrokCreditsConfig";
+    public const string GrokBillingPath = "v1/billing?format=credits";
 
     /// <summary>Default grok-billing HttpClient timeout — same conservative 15s as Z.ai.</summary>
     public static readonly TimeSpan GrokBillingTimeout = TimeSpan.FromSeconds(15);
@@ -109,7 +106,7 @@ public static class HttpExtensions
     /// set, never a second AllowListOptions binding. <see cref="AddPlanMeterProviderClient"/>
     /// validates every requested host against this array at registration time.
     /// </summary>
-    public static readonly string[] ProviderAllowedHosts = { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "grok.com", "opencode.ai" };
+    public static readonly string[] ProviderAllowedHosts = { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai" };
 
     /// <summary>
     /// Upper bound on the response header read. SEC-02 defence-in-depth: a hostile or
@@ -195,9 +192,7 @@ public static class HttpExtensions
 
     /// <summary>
     /// Registers the named "grok-billing" HttpClient (GROK-02) with the SEC-02 allow-list,
-    /// SEC-03 redactor, and the conservative Polly retry policy. Host is <c>grok.com</c>
-    /// (already in the six-host set) — this method must not grow
-    /// <see cref="ProviderAllowedHosts"/>.
+    /// SEC-03 redactor, and the conservative Polly retry policy. Host is the exact official CLI proxy, not the former web origin.
     /// </summary>
     public static IServiceCollection AddPlanMeterGrokBillingClient(this IServiceCollection services)
     {
@@ -206,7 +201,7 @@ public static class HttpExtensions
             throw new ArgumentNullException(nameof(services));
         }
 
-        return AddPlanMeterProviderClient(services, GrokBillingClientName, GrokBillingBaseUrl, GrokBillingTimeout, useProxy: true, "grok.com");
+        return AddPlanMeterProviderClient(services, GrokBillingClientName, GrokBillingBaseUrl, GrokBillingTimeout, useProxy: true, "cli-chat-proxy.grok.com");
     }
 
     /// <summary>
@@ -239,7 +234,7 @@ public static class HttpExtensions
     /// <param name="useProxy">
     /// <see langword="false"/> for CN-reachable hosts (Z.ai, MiniMax) so Clash cannot
     /// hang them (direct IPv4, <c>Proxy</c> left null). <see langword="true"/> for
-    /// chatgpt.com / grok.com / auth.x.ai / opencode.ai so traffic hops through the
+    /// chatgpt.com / cli-chat-proxy.grok.com / auth.x.ai / opencode.ai so traffic hops through the
     /// live <see cref="ProxySource"/> singleton (explicit host:port, default
     /// 127.0.0.1:7897 — not the WinINET system proxy). Those hosts TCP-timeout on
     /// direct IPv4 from this network.
