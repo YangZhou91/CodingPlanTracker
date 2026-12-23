@@ -79,7 +79,8 @@ public partial class ProviderRow : UserControl
 
         InitializeComponent();
 
-        ProviderText.Text = adapter.DisplayName;
+        ProviderText.Text = adapter.Id == CommandCodeAdapter.Provider ? "Cmd" : adapter.DisplayName;
+        ProviderText.ToolTip = adapter.DisplayName;
         AutomationProperties.SetName(ProviderText, adapter.DisplayName);
 
         // F1/UI-SPEC — the qualifier badge (the generalized persistent badge slot):
@@ -89,6 +90,8 @@ public partial class ProviderRow : UserControl
         HasQualifier = !string.IsNullOrEmpty(adapter.QualifierText);
         QualifierBadgeText.Text = adapter.QualifierText ?? string.Empty;
         QualifierBadge.Visibility = HasQualifier ? Visibility.Visible : Visibility.Collapsed;
+        if (adapter.Id == CommandCodeAdapter.Provider)
+            AutomationProperties.SetName(QualifierBadge, "Experimental quota endpoint");
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -205,7 +208,7 @@ public partial class ProviderRow : UserControl
             string remainingText = remainingPct.HasValue
                 ? $"{remainingPct.Value:F0}% remaining"
                 : "no figure";
-            string qualifierSuffix = HasQualifier ? " (estimated)" : string.Empty;
+            string qualifierSuffix = HasQualifier ? $" ({Adapter.QualifierText!.ToLowerInvariant()})" : string.Empty;
             bool includeWindow = reading.UsedPct.HasValue && reading.AllWindows is { Count: > 0 };
             string windowClause = includeWindow
                 ? $", {ChipLabel(reading.MostBindingWindow)} window"
@@ -241,7 +244,7 @@ public partial class ProviderRow : UserControl
             ShowStatus(
                 RowStateCopy.NoData,
                 (Brush)FindResource("Brush.Dimmed"),
-                HasQualifier
+                string.Equals(Adapter.QualifierText, "ESTIMATED", StringComparison.OrdinalIgnoreCase)
                     ? $"{Adapter.DisplayName} hasn't returned rate-limit headers yet — no estimate available."
                     : $"{Adapter.DisplayName} has not reported usage yet — check back after your first API call.");
             TimestampText.Text = string.Empty;
@@ -564,7 +567,7 @@ public partial class ProviderRow : UserControl
         {
             stack.Children.Add(new TextBlock
             {
-                Text = "Estimated from billing data",
+                Text = Adapter.Id == CommandCodeAdapter.Provider ? "Experimental quota API (personal plan)" : "Estimated from billing data",
                 Style = (Style)FindResource("TextLabelStyle"),
                 Foreground = (Brush)FindResource("Brush.OnSurface.Dimmed"),
             });

@@ -16,6 +16,7 @@ Each row is one plan. The bar is **remaining quota**. The chip is the window tha
 | **Grok** | Device-code login (Settings) |
 | **OpenCode GO** | API key (Settings) |
 | **MiniMax** | API key (Settings) |
+| **Command Code (Beta)** | Personal-plan API key (Settings; opt-in) |
 | **Codex** | Reuses `%USERPROFILE%\.codex\auth.json` (read-only) |
 
 ## Features
@@ -42,6 +43,8 @@ dotnet run --project src/PlanMeter.App
 Right-click the widget → **Settings…** to add keys, log in to Grok, or enable providers.
 
 Grok Build usage uses the first-party CLI credits JSON endpoint (`cli-chat-proxy.grok.com/v1/billing?format=credits`) with PlanMeter’s own device-authorized OAuth session. The prior web billing route is retired. A billing HTTP 403 is an access error, not a request to log in again; the credential remains stored. A 401 has one bounded renewal attempt. No account token is copied from the Grok CLI.
+
+Command Code (Beta) is opt-in and uses a user-created personal-plan API key from [Studio API Keys](https://commandcode.ai/settings/keys). Its read-only `GET https://api.commandcode.ai/alpha/billing/credits` route is community-reported in [Command Code issue #675](https://github.com/CommandCodeAI/command-code/issues/675), not an official stable usage API. It shows 5-hour and weekly limits using explicit used/cap values, and monthly only if a complete monthly window or an explicit included monthly grant and balance are returned. No guessed total, inference calls, CLI credentials, or purchases. Unsupported/missing/malformed data is an error, not zero remaining. A key is saved only after successful quota validation. GOAT-compatible personal-plan access must be verified with a real key; Go and organizations are not claimed supported.
 
 ## Build
 

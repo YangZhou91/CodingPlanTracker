@@ -397,8 +397,8 @@ public sealed class GrokOAuthFlowTests
 
         HttpExtensions.ProviderAllowedHosts.Should().BeEquivalentTo(new[]
         {
-            "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai",
-        }, "Phase 6 replaces the obsolete web host with the exact CLI billing host");
+            "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai", "api.commandcode.ai",
+        }, "Only the explicitly reviewed provider hosts are allowed; Command Code is opt-in");
 
         var services = new ServiceCollection();
         services.AddPlanMeterGrokAuthClient();
