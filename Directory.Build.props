@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Installer candidate; release tags must match. -->
-    <Version>1.5.1</Version>
+    <!-- Grok CLI billing candidate; release tags must match. -->
+    <Version>1.5.2</Version>
   </PropertyGroup>
 </Project>

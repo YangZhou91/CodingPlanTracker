@@ -1,10 +1,10 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
@@ -21,8 +21,8 @@ namespace PlanMeter.Core.Tests;
 
 /// <summary>
 /// GROK-02/GROK-04 — the live Grok adapter suite (Unsupported pins replaced).
-/// Covers: manifest flip, blob-only Detect (D-07 teardown), the reference
-/// billing request shape, the Pattern-5 classification ladder, the exactly-one
+/// Covers: manifest flip, blob-only Detect (D-07 teardown), the CLI
+/// billing request shape, HTTP classification, the exactly-one
 /// refresh+retry budget, and the DI wiring gates (sessionSources slot + named
 /// clients) via source-text assertions.
 /// </summary>
@@ -65,7 +65,7 @@ public sealed class GrokAdapterTests : IDisposable
             IReadOnlyDictionary<string, string>? Headers = null);
 
         private readonly Queue<StubResponse> _responses;
-        private StubResponse _last = new(HttpStatusCode.OK, Array.Empty<byte>(), "application/grpc-web+proto");
+        private StubResponse _last = new(HttpStatusCode.OK, Array.Empty<byte>(), "application/json");
 
         public List<RecordedRequest> Recorded { get; } = new();
 
@@ -160,40 +160,21 @@ public sealed class GrokAdapterTests : IDisposable
     private static GrokAdapter CreateAdapter(QueuedBillingHandler handler, StubTokens? tokens = null)
         => new(new StubFactory(handler), tokens ?? new StubTokens());
 
-    private static byte[] Frame(byte[] protobuf)
-        => GrokWireParser.GrpcWebFrame(protobuf);
-
     private static byte[] HappyBody(float percent, long? resetUnix = null)
     {
-        byte[] inner = resetUnix is { } reset
-            ? Concat(GrokWireParser.FieldFloat(1, percent), GrokWireParser.FieldMessage(5, GrokWireParser.FieldVarint(1, (ulong)reset)))
-            : GrokWireParser.FieldFloat(1, percent);
-        return Frame(GrokWireParser.FieldMessage(1, inner));
-    }
-
-    private static byte[] TrailerFrame(string text)
-    {
-        byte[] payload = Encoding.ASCII.GetBytes(text);
-        byte[] frame = new byte[5 + payload.Length];
-        frame[0] = 0x80; // trailer flags
-        BinaryPrimitives.WriteUInt32BigEndian(frame.AsSpan(1, 4), (uint)payload.Length);
-        payload.AsSpan().CopyTo(frame.AsSpan(5));
-        return frame;
-    }
-
-    private static byte[] Concat(params byte[][] parts)
-    {
-        using var ms = new MemoryStream();
-        foreach (var part in parts)
-        {
-            ms.Write(part, 0, part.Length);
-        }
-
-        return ms.ToArray();
+        var config = new Dictionary<string, object> { ["creditUsagePercent"] = percent };
+        if (resetUnix is { } reset)
+            config["currentPeriod"] = new
+            {
+                type = "USAGE_PERIOD_TYPE_MONTHLY",
+                start = DateTimeOffset.FromUnixTimeSeconds(reset).AddMonths(-1),
+                end = DateTimeOffset.FromUnixTimeSeconds(reset)
+            };
+        return JsonSerializer.SerializeToUtf8Bytes(new { config });
     }
 
     private static QueuedBillingHandler.StubResponse Ok(byte[] body, IReadOnlyDictionary<string, string>? headers = null)
-        => new(HttpStatusCode.OK, body, "application/grpc-web+proto", headers);
+        => new(HttpStatusCode.OK, body, "application/json", headers);
 
     // ---- manifest (D-06/D-14 flip) ----
 
@@ -204,7 +185,7 @@ public sealed class GrokAdapterTests : IDisposable
 
         adapter.Id.Should().Be(new ProviderId("grok"));
         adapter.DisplayName.Should().Be("Grok");
-        adapter.SupportsUsageApi.Should().BeTrue("the live billing path is proven (D-10)");
+        adapter.SupportsUsageApi.Should().BeTrue("the adapter exposes the billing query");
         adapter.SupportsOAuthLogin.Should().BeTrue("the settings login card ships with the live adapter");
         adapter.ManualOnlyFetch.Should().BeFalse("Grok is timer-polled by design");
         adapter.RequiresManualKey.Should().BeFalse("session family — no key card");
@@ -359,6 +340,48 @@ public sealed class GrokAdapterTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Real_manager_poller_recovers_from_billing_403_without_renewal_or_login()
+    {
+        var auth = new RenewalHandler();
+        var billing = new QueuedBillingHandler(
+            new QueuedBillingHandler.StubResponse(HttpStatusCode.Forbidden, null, "text/html"),
+            Ok(HappyBody(35f)));
+        var manager = new GrokTokenManager(new RenewalFactory(auth), new MemoryCredentialStore(), () => Now);
+        await manager.SaveInitialTokensAsync(new TokenSet
+        {
+            AccessToken = "mock-live-access", RefreshToken = "mock-live-refresh", ExpiresInSeconds = 3600
+        });
+        var adapter = new GrokAdapter(new StubFactory(billing), manager);
+        var store = new UsageStore();
+        store.Register(adapter.Id);
+        var first = new TaskCompletionSource<UsageReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ok = new TaskCompletionSource<UsageReading>(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Changed += (_, _) =>
+        {
+            var reading = store.Current(adapter.Id);
+            if (reading is null) return;
+            first.TrySetResult(reading);
+            if (reading.Status == ReadingStatus.Ok) ok.TrySetResult(reading);
+        };
+        using var cts = new CancellationTokenSource();
+        var poller = new ProviderPoller(adapter, new GrokCredentialSource(manager), store,
+            new PollIntervalSource(TimeSpan.FromMilliseconds(250)));
+        try
+        {
+            await poller.StartAsync(cts.Token);
+            (await first.Task.WaitAsync(TimeSpan.FromSeconds(5))).Status.Should().Be(ReadingStatus.Error);
+            (await ok.Task.WaitAsync(TimeSpan.FromSeconds(5))).RemainingPct.Should().Be(65);
+            auth.Calls.Should().Be(0);
+            manager.HasStoredToken.Should().BeTrue();
+            manager.ReAuthRequired.Should().BeFalse();
+            poller.SessionParked.Should().BeFalse();
+            billing.Recorded[0].Headers["Authorization"].Should().Be("Bearer mock-live-access");
+            billing.Recorded[1].Headers["Authorization"].Should().Be("Bearer mock-live-access");
+        }
+        finally { await poller.StopAsync(CancellationToken.None); }
+    }
+
     private sealed class RenewalFactory : IHttpClientFactory
     {
         private readonly HttpMessageHandler _handler;
@@ -370,7 +393,7 @@ public sealed class GrokAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task Billing_request_uses_reference_header_set_and_five_byte_empty_frame()
+    public async Task Billing_request_uses_cli_credits_get_with_no_body_or_browser_headers()
     {
         var handler = new QueuedBillingHandler(Ok(HappyBody(47f, Now.AddDays(30).ToUnixTimeSeconds())));
         var adapter = CreateAdapter(handler);
@@ -379,23 +402,48 @@ public sealed class GrokAdapterTests : IDisposable
 
         handler.RequestCount.Should().Be(1);
         RecordedRequest request = handler.Recorded[0];
-        request.Method.Should().Be(HttpMethod.Post);
-        request.Uri.AbsolutePath.Should().Be("/" + HttpExtensions.GrokBillingPath);
+        request.Method.Should().Be(HttpMethod.Get);
+        request.Uri.AbsoluteUri.Should().Be("https://cli-chat-proxy.grok.com/v1/billing?format=credits");
         request.Headers["Authorization"].Should().Be("Bearer valid-token");
-        request.Headers["Origin"].Should().Be("https://grok.com");
-        request.Headers["Referer"].Should().Be("https://grok.com/?_s=usage");
-        request.Headers["Accept"].Should().Be("*/*");
-        request.Headers["x-grpc-web"].Should().Be("1");
-        request.Headers["x-user-agent"].Should().Be("connect-es/2.1.1");
-        request.ContentType.Should().Be("application/grpc-web+proto");
-        request.Body.Should().HaveCount(5).And.OnlyContain(b => b == 0,
-            "the empty request message is the true 5-byte zero frame");
+        request.Headers["X-XAI-Token-Auth"].Should().Be("xai-grok-cli");
+        request.Headers["Accept"].Should().Be("application/json");
+        request.Headers.Should().NotContainKeys("Origin", "Referer", "Cookie", "x-grpc-web", "x-userid");
+        request.ContentType.Should().BeNull();
+        request.Body.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Phase6_real_world_regression_uses_cli_credits_instead_of_web_403()
+    {
+        var handler = new QueuedBillingHandler(new QueuedBillingHandler.StubResponse(
+            HttpStatusCode.OK,
+            Encoding.UTF8.GetBytes("""{"config":{"creditUsagePercent":37.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-12-21T00:00:00Z","end":"2026-12-28T00:00:00Z"}}}"""),
+            "application/json"));
+        var reading = (await CreateAdapter(handler).FetchUsageAsync("peeked-token")).Reading;
+        handler.Recorded[0].Method.Should().Be(HttpMethod.Get);
+        handler.Recorded[0].Uri.AbsoluteUri.Should().Be("https://cli-chat-proxy.grok.com/v1/billing?format=credits");
+        reading.Status.Should().Be(ReadingStatus.Ok);
+        reading.RemainingPct.Should().Be(62.5);
+        reading.MostBindingWindow.Should().Be(WindowKind.Weekly);
+    }
+
+    [Fact]
+    public async Task Phase6_billing_403_is_not_a_signal_to_rotate_a_fresh_token()
+    {
+        var handler = new QueuedBillingHandler(new QueuedBillingHandler.StubResponse(
+            HttpStatusCode.Forbidden, Encoding.UTF8.GetBytes("not allowed"), "text/html"));
+        var tokens = new StubTokens();
+        var reading = (await CreateAdapter(handler, tokens).FetchUsageAsync("peeked-token")).Reading;
+        reading.Status.Should().Be(ReadingStatus.Error);
+        tokens.ForceRefreshCalls.Should().Be(0);
+        handler.RequestCount.Should().Be(1);
+        reading.ErrorMessage.Should().Contain("403");
     }
 
     // ---- fetch: happy path ----
 
     [Fact]
-    public async Task Happy_path_200_frame_returns_Ok_with_figure_and_banded_window()
+    public async Task Happy_path_200_json_returns_Ok_with_figure_and_typed_window()
     {
         long reset = Now.AddDays(30).ToUnixTimeSeconds();
         var handler = new QueuedBillingHandler(Ok(HappyBody(47f, reset)));
@@ -406,7 +454,7 @@ public sealed class GrokAdapterTests : IDisposable
         result.Reading.Status.Should().Be(ReadingStatus.Ok);
         result.Reading.UsedPct.Should().Be(47f);
         result.Reading.RemainingPct.Should().Be(53f);
-        result.Reading.MostBindingWindow.Should().Be(WindowKind.Monthly, "30 days to reset falls in the monthly band");
+        result.Reading.MostBindingWindow.Should().Be(WindowKind.Monthly, "explicit upstream monthly type wins");
         result.Reading.AllWindows.Should().ContainSingle()
             .Which.ResetsAtUtc.Should().NotBeNull();
         result.RetryAfter.Should().BeNull();
@@ -440,7 +488,7 @@ public sealed class GrokAdapterTests : IDisposable
         var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
 
         result.Reading.Status.Should().Be(ReadingStatus.Error, "billing auth alone must not park a valid OAuth session");
-        handler.RequestCount.Should().Be(2, "exactly one original POST + one retry");
+        handler.RequestCount.Should().Be(2, "exactly one original GET + one retry");
         tokens.ForceRefreshCalls.Should().Be(1, "the refresh budget is exactly one");
         (await adapter.FetchUsageAsync("peeked-token")).Reading.Status.Should().Be(ReadingStatus.Ok);
         handler.RequestCount.Should().Be(3);
@@ -479,104 +527,68 @@ public sealed class GrokAdapterTests : IDisposable
         tokens.ForceRefreshCalls.Should().Be(1);
     }
 
-    // ---- fetch: gRPC classification (headers first, then body trailer) ----
-
+    // ---- JSON contract, privacy and recoverable errors ----
     [Fact]
-    public async Task Trailers_only_grpc_status_16_in_headers_is_auth_failure()
+    public async Task Billing_403_then_success_recovers_without_rotation()
     {
-        var headers16 = new Dictionary<string, string>
-        {
-            ["grpc-status"] = "16",
-            ["grpc-message"] = "No%20credentials%20presented.",
-        };
         var handler = new QueuedBillingHandler(
-            Ok(Array.Empty<byte>(), headers16),
-            Ok(Array.Empty<byte>(), headers16));
+            new QueuedBillingHandler.StubResponse(HttpStatusCode.Forbidden, Encoding.UTF8.GetBytes("do-not-log"), "text/html"),
+            Ok(HappyBody(20f)));
         var tokens = new StubTokens();
         var adapter = CreateAdapter(handler, tokens);
-
-        var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
-
-        result.Reading.Status.Should().Be(ReadingStatus.Error,
-            "billing-only gRPC auth denial is recoverable, not proof of OAuth revocation");
-        handler.RequestCount.Should().Be(2);
-        tokens.ForceRefreshCalls.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task Grpc_status_9_no_personal_team_is_Error_not_NotLoggedIn()
-    {
-        var handler = new QueuedBillingHandler(Ok(Array.Empty<byte>(), new Dictionary<string, string>
-        {
-            ["grpc-status"] = "9",
-            ["grpc-message"] = "no%20personal%20team",
-        }));
-        var tokens = new StubTokens();
-        var adapter = CreateAdapter(handler, tokens);
-
-        var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
-
-        result.Reading.Status.Should().Be(ReadingStatus.Error,
-            "a valid credential on a team account is an Error, not a park");
-        result.Reading.ErrorMessage.Should().NotBeNullOrEmpty();
-        handler.RequestCount.Should().Be(1);
+        var first = await adapter.FetchUsageAsync("t");
+        first.Reading.Status.Should().Be(ReadingStatus.Error);
+        first.Reading.ErrorMessage.Should().Contain("403").And.NotContain("do-not-log");
+        var second = await adapter.FetchUsageAsync("t");
+        second.Reading.RemainingPct.Should().Be(80);
         tokens.ForceRefreshCalls.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task Grpc_status_7_message_split_is_auth_failure_and_unrelated_is_Error()
-    {
-        var badCredentials = new Dictionary<string, string>
-        {
-            ["grpc-status"] = "7",
-            ["grpc-message"] = "Bad-Credentials%20presented",
-        };
-
-        // Matching message -> auth path (refresh + retry once; second failure remains recoverable).
-        var authHandler = new QueuedBillingHandler(
-            Ok(Array.Empty<byte>(), badCredentials),
-            Ok(Array.Empty<byte>(), badCredentials));
-        var authTokens = new StubTokens();
-        var authResult = await CreateAdapter(authHandler, authTokens).FetchUsageAsync("t", CancellationToken.None);
-        authResult.Reading.Status.Should().Be(ReadingStatus.Error);
-        authTokens.ForceRefreshCalls.Should().Be(1);
-
-        // Unrelated message -> deterministic Error, no refresh.
-        var otherHandler = new QueuedBillingHandler(Ok(Array.Empty<byte>(), new Dictionary<string, string>
-        {
-            ["grpc-status"] = "7",
-            ["grpc-message"] = "team%20not%20found",
-        }));
-        var otherTokens = new StubTokens();
-        var otherResult = await CreateAdapter(otherHandler, otherTokens).FetchUsageAsync("t", CancellationToken.None);
-        otherResult.Reading.Status.Should().Be(ReadingStatus.Error);
-        otherTokens.ForceRefreshCalls.Should().Be(0);
-    }
-
-    [Fact]
-    public async Task Grpc_status_in_body_trailer_frame_is_detected()
-    {
-        byte[] body = Concat(
-            Frame(GrokWireParser.FieldMessage(1, GrokWireParser.FieldFloat(1, 50f))),
-            TrailerFrame("grpc-status: 16\r\ngrpc-message: unauthenticated"));
-        var handler = new QueuedBillingHandler(
-            Ok(body),
-            Ok(body));
-        var tokens = new StubTokens();
-        var adapter = CreateAdapter(handler, tokens);
-
-        var result = await adapter.FetchUsageAsync("peeked-token", CancellationToken.None);
-
-        result.Reading.Status.Should().Be(ReadingStatus.Error,
-            "billing-only auth denial in a trailer is recoverable");
         handler.RequestCount.Should().Be(2);
-        tokens.ForceRefreshCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Billing_429_preserves_login_and_retry_after()
+    {
+        var handler = new QueuedBillingHandler(new QueuedBillingHandler.StubResponse(
+            HttpStatusCode.TooManyRequests, null, "application/json",
+            new Dictionary<string,string> { ["Retry-After"] = "120" }));
+        var tokens = new StubTokens();
+        var result = await CreateAdapter(handler, tokens).FetchUsageAsync("t");
+        result.Reading.Status.Should().Be(ReadingStatus.Error);
+        result.RetryAfter.Should().Be(TimeSpan.FromMinutes(2));
+        tokens.ForceRefreshCalls.Should().Be(0);
+        handler.RequestCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Jwt_subject_is_routed_only_to_cli_and_redacted()
+    {
+        string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes("""{"sub":"auth0|synthetic-user"}"""))
+            .TrimEnd('=').Replace('+','-').Replace('/','_');
+        var handler = new QueuedBillingHandler(Ok(HappyBody(12.5f)));
+        var tokens = new StubTokens(valid: "eyJhbGciOiJSUzI1NiJ9." + payload + ".fake");
+        var result = await CreateAdapter(handler, tokens).FetchUsageAsync("t");
+        result.Reading.Status.Should().Be(ReadingStatus.Ok);
+        handler.Recorded[0].Uri.Host.Should().Be("cli-chat-proxy.grok.com");
+        handler.Recorded[0].Headers["x-userid"].Should().Be("auth0|synthetic-user");
+        using var request = new HttpRequestMessage(HttpMethod.Get, handler.Recorded[0].Uri);
+        request.Headers.TryAddWithoutValidation("x-userid", "auth0|synthetic-user");
+        RedactingHandler.DescribeRequest(request).Should().Contain("x-userid: [REDACTED]").And.NotContain("synthetic-user");
+    }
+
+    [Fact]
+    public async Task Oversized_json_response_is_error_without_credential_rotation()
+    {
+        var handler = new QueuedBillingHandler(Ok(new byte[1024 * 1024 + 1]));
+        var tokens = new StubTokens();
+        var result = await CreateAdapter(handler, tokens).FetchUsageAsync("t");
+        result.Reading.Status.Should().Be(ReadingStatus.Error);
+        tokens.ForceRefreshCalls.Should().Be(0);
     }
 
     [Fact]
     public async Task Nothing_plausible_yields_Error_fixed_string()
     {
-        byte[] unreadable = Frame(new byte[] { 0x71, 0x72, 0x73, 0x74 });
+        byte[] unreadable = Encoding.UTF8.GetBytes("qrst");
         var handler = new QueuedBillingHandler(Ok(unreadable));
         var adapter = CreateAdapter(handler);
 

@@ -41,6 +41,8 @@ dotnet run --project src/PlanMeter.App
 
 Right-click the widget → **Settings…** to add keys, log in to Grok, or enable providers.
 
+Grok Build usage uses the first-party CLI credits JSON endpoint (`cli-chat-proxy.grok.com/v1/billing?format=credits`) with PlanMeter’s own device-authorized OAuth session. The prior web billing route is retired. A billing HTTP 403 is an access error, not a request to log in again; the credential remains stored. A 401 has one bounded renewal attempt. No account token is copied from the Grok CLI.
+
 ## Build
 
 ```bash
