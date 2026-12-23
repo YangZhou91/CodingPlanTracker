@@ -95,6 +95,7 @@ public sealed class RedactingHandler : DelegatingHandler
             || name.Equals("Cookie", System.StringComparison.OrdinalIgnoreCase)
             || name.Equals("Cookie2", System.StringComparison.OrdinalIgnoreCase)
             || name.Equals("x-api-key", System.StringComparison.OrdinalIgnoreCase)
+            || name.Equals("x-userid", System.StringComparison.OrdinalIgnoreCase)
             || name.Equals("Set-Cookie", System.StringComparison.OrdinalIgnoreCase)
             || name.Equals("Proxy-Authorization", System.StringComparison.OrdinalIgnoreCase);
     }

@@ -222,19 +222,19 @@ public sealed class AllowListHandlerTests
 
     /// <summary>
     /// D-08 — set-equality pin: <see cref="HttpExtensions.ProviderAllowedHosts"/> must
-    /// contain EXACTLY the v1.1 six-host set. Any addition or removal is a deliberate,
+    /// contain EXACTLY the v1.5.2 six-host set. Any addition or removal is a deliberate,
     /// test-failing act.
     /// </summary>
     [Fact]
-    public void ProviderAllowedHosts_is_exactly_the_v11_six_host_set()
+    public void ProviderAllowedHosts_is_exactly_the_v152_six_host_set()
     {
         var expected = new System.Collections.Generic.HashSet<string>(
-            new[] { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "grok.com", "opencode.ai" },
+            new[] { "api.z.ai", "api.minimaxi.com", "chatgpt.com", "auth.x.ai", "cli-chat-proxy.grok.com", "opencode.ai" },
             StringComparer.OrdinalIgnoreCase);
         var actual = new System.Collections.Generic.HashSet<string>(
             HttpExtensions.ProviderAllowedHosts, StringComparer.OrdinalIgnoreCase);
         actual.Should().BeEquivalentTo(expected, opts => opts.WithoutStrictOrdering(),
-            "ProviderAllowedHosts must contain EXACTLY the v1.1 six-host set — any addition or removal is a deliberate, test-failing act.");
+            "ProviderAllowedHosts must contain EXACTLY the v1.5.2 six-host set — any addition or removal is a deliberate, test-failing act.");
         actual.Count.Should().Be(6, "the set must have exactly 6 hosts");
     }
 

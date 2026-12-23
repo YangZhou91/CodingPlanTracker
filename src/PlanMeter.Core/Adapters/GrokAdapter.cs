@@ -1,10 +1,9 @@
 using System;
-using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text;
+using System.IO;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using PlanMeter.Core.Credentials;
@@ -14,19 +13,14 @@ using PlanMeter.Core.Models;
 namespace PlanMeter.Core.Adapters;
 
 /// <summary>
-/// GROK-02 / GROK-04 — live Session-family Grok adapter. Posts an empty gRPC-web
-/// frame on the named billing client, classifies headers-first then trailer-frame
-/// gRPC failures, and maps a heuristic wire snapshot onto a single-window reading.
-/// Detect is DPAPI-blob existence only (D-07). Auth-failure budget is exactly one
-/// force-refresh plus one retry (GROK-05). Error messages are fixed strings —
-/// never response body text.
+/// Grok Build subscription usage via the upstream CLI credits JSON service.
+/// OAuth remains owned by PlanMeter. A billing 401 has one forced refresh + retry;
+/// 403 is a usage-access failure (not a proof of invalid login).
 /// </summary>
 public sealed class GrokAdapter : IProviderAdapter
 {
     private const string OriginValue = "https://grok.com";
-    private const string RefererValue = "https://grok.com/?_s=usage";
-    private const string GrpcWebContentType = "application/grpc-web+proto";
-    private const string ConnectUserAgent = "connect-es/2.1.1";
+    private const int MaxBillingBodyBytes = 1024 * 1024;
 
     /// <summary>
     /// Internal seam for blob-existence Detect tests. Production default is the
@@ -64,7 +58,7 @@ public sealed class GrokAdapter : IProviderAdapter
     /// <summary>Human-readable name for the row.</summary>
     public string DisplayName => "Grok";
 
-    /// <summary>The live billing path is proven (D-10) — the row is fetchable.</summary>
+    /// <summary>The row uses the CLI billing endpoint. Live acceptance is a separate gate.</summary>
     public bool SupportsUsageApi => true;
 
     /// <summary>Session family — no manual key card in settings.</summary>
@@ -84,7 +78,7 @@ public sealed class GrokAdapter : IProviderAdapter
 
     /// <summary>
     /// UIR-03 — complete removal of the estimated qualifier from row, tooltip, and
-    /// automation suffix. Heuristic parse honesty is unchanged (null snapshot still Errors).
+    /// automation suffix. Malformed or incomplete snapshots still produce Error.
     /// </summary>
     public string? QualifierText => null;
 
@@ -144,56 +138,52 @@ public sealed class GrokAdapter : IProviderAdapter
         {
             return new AdapterFetchResult(ErrorReading("Couldn't reach Grok."), null);
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return new AdapterFetchResult(ErrorReading("Couldn't reach Grok."), null);
         }
 
         using (response)
         {
-            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            {
+            // Only a 401 indicates the access token might need refreshing. A 403 can mean
+            // entitlement/edge refusal; rotating a healthy refresh token will not fix it.
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
                 return await HandleAuthFailureAsync(allowRefresh, ct).ConfigureAwait(false);
-            }
 
-            if (TryReadGrpcStatus(response.Headers, out int headerStatus, out string headerMessage)
-                && headerStatus != 0)
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+                return new AdapterFetchResult(ErrorReading(
+                    "Grok usage access denied (403); login retained."), null);
+
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                return await ClassifyGrpcFailureAsync(headerStatus, headerMessage, allowRefresh, ct)
-                    .ConfigureAwait(false);
+                TimeSpan? retryAfter = response.Headers.RetryAfter?.Delta
+                    ?? (response.Headers.RetryAfter?.Date is { } when ? when - DateTimeOffset.UtcNow : null);
+                return new AdapterFetchResult(ErrorReading("Grok usage rate limited (429)."), retryAfter);
             }
 
             if (!response.IsSuccessStatusCode)
-            {
-                int code = (int)response.StatusCode;
-                return new AdapterFetchResult(ErrorReading($"Grok is unavailable right now. ({code})"), null);
-            }
+                return new AdapterFetchResult(
+                    ErrorReading($"Grok is unavailable right now. ({(int)response.StatusCode})"), null);
 
-            byte[] body;
+            byte[]? body;
+            // ResponseHeadersRead stops the HttpClient timeout at headers. Bound the body
+            // separately, and distinguish caller cancellation from the read timeout.
+            using var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readDeadline.CancelAfter(HttpExtensions.GrokBillingTimeout);
             try
             {
-                body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                body = await ReadBoundedBodyAsync(response.Content, readDeadline.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            catch (Exception ex) when ((ex is HttpRequestException or IOException or OperationCanceledException)
+                && !ct.IsCancellationRequested)
             {
                 return new AdapterFetchResult(ErrorReading("Couldn't reach Grok."), null);
             }
 
-            if (TryReadTrailerStatus(body, out int trailerStatus, out string trailerMessage)
-                && trailerStatus != 0)
-            {
-                return await ClassifyGrpcFailureAsync(trailerStatus, trailerMessage, allowRefresh, ct)
-                    .ConfigureAwait(false);
-            }
-
             DateTimeOffset now = DateTimeOffset.UtcNow;
-            GrokWireSnapshot? snapshot = GrokWireParser.TryParse(body, now);
+            GrokBillingSnapshot? snapshot = body is null ? null : GrokBillingJsonParser.TryParse(body);
             if (snapshot is null)
-            {
-                return new AdapterFetchResult(
-                    ErrorReading("Grok returned data PlanMeter couldn't read."),
-                    null);
-            }
+                return new AdapterFetchResult(ErrorReading("Grok returned data PlanMeter couldn't read."), null);
 
             return new AdapterFetchResult(OkReading(snapshot, now), null);
         }
@@ -202,18 +192,12 @@ public sealed class GrokAdapter : IProviderAdapter
     private async Task<AdapterFetchResult> HandleAuthFailureAsync(bool allowRefresh, CancellationToken ct)
     {
         if (!allowRefresh)
-        {
-            // A second billing denial is not issuer proof of revocation. Keep polling
-            // conservatively instead of permanently parking the session.
-            return new AdapterFetchResult(ErrorReading("Grok billing rejected the renewed token; retry later."), null);
-        }
+            return new AdapterFetchResult(ErrorReading(
+                "Grok billing rejected the renewed token; retry later."), null);
 
         string? refreshed = await _tokens!.ForceRefreshAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshed))
-        {
             return RenewalFailed();
-        }
-
         return await AttemptAsync(refreshed, allowRefresh: false, ct).ConfigureAwait(false);
     }
 
@@ -223,213 +207,69 @@ public sealed class GrokAdapter : IProviderAdapter
             : new AdapterFetchResult(ErrorReading(_tokens.RefreshFailure
                 ?? "Grok renewal temporarily unavailable; retry later."), null);
 
-    private Task<AdapterFetchResult> ClassifyGrpcFailureAsync(
-        int status,
-        string message,
-        bool allowRefresh,
-        CancellationToken ct)
-    {
-        string decoded = PercentDecode(message);
-        string lower = decoded.ToLowerInvariant();
-
-        if (status == 16 || (status == 7 && IsAuthFailureMessage(lower)))
-        {
-            return HandleAuthFailureAsync(allowRefresh, ct);
-        }
-
-        if (status == 9 && lower.Trim() == "no personal team")
-        {
-            return Task.FromResult(new AdapterFetchResult(
-                ErrorReading("Grok billing isn't available for this account."),
-                null));
-        }
-
-        if (status is 4 or 14)
-        {
-            return Task.FromResult(new AdapterFetchResult(
-                ErrorReading("Grok is unavailable right now."),
-                null));
-        }
-
-        if (status == 1 && (lower.Contains("timeout") || lower.Contains("deadline") || lower.Contains("expired")))
-        {
-            return Task.FromResult(new AdapterFetchResult(
-                ErrorReading("Grok is unavailable right now."),
-                null));
-        }
-
-        return Task.FromResult(new AdapterFetchResult(
-            ErrorReading("Grok is unavailable right now."),
-            null));
-    }
-
-    private static bool IsAuthFailureMessage(string lower)
-    {
-        if (lower.Contains("bad-credentials") || lower.Contains("unauthenticated"))
-        {
-            return true;
-        }
-
-        if (lower.Contains("oauth2") && lower.Contains("could not be validated"))
-        {
-            return true;
-        }
-
-        if (lower.Contains("access token")
-            && (lower.Contains("invalid") || lower.Contains("expired") || lower.Contains("could not be validated")))
-        {
-            return true;
-        }
-
-        return false;
-    }
-
     private static HttpRequestMessage BuildBillingRequest(string token)
     {
-        var request = new HttpRequestMessage(
-            HttpMethod.Post,
+        // https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/extensions/billing.rs
+        var request = new HttpRequestMessage(HttpMethod.Get,
             new Uri(new Uri(HttpExtensions.GrokBillingBaseUrl), HttpExtensions.GrokBillingPath));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        request.Headers.TryAddWithoutValidation("Origin", OriginValue);
-        request.Headers.TryAddWithoutValidation("Referer", RefererValue);
-        request.Headers.Accept.Clear();
-        request.Headers.TryAddWithoutValidation("Accept", "*/*");
-        request.Headers.TryAddWithoutValidation("x-grpc-web", "1");
-        request.Headers.TryAddWithoutValidation("x-user-agent", ConnectUserAgent);
-
-        var content = new ByteArrayContent(new byte[5]);
-        content.Headers.ContentType = new MediaTypeHeaderValue(GrpcWebContentType);
-        request.Content = content;
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        request.Headers.TryAddWithoutValidation("X-XAI-Token-Auth", "xai-grok-cli");
+        // JWT sub is only a routing hint, never an authentication decision. The service
+        // validates the bearer. No browser/session cookies or CLI identity/version spoofing.
+        if (TryGetSubject(token) is { } subject)
+            request.Headers.TryAddWithoutValidation("x-userid", subject);
         return request;
     }
 
-    private static bool TryReadGrpcStatus(
-        HttpHeaders headers,
-        out int status,
-        out string message)
+    private static string? TryGetSubject(string token)
     {
-        status = 0;
-        message = string.Empty;
-        if (!headers.TryGetValues("grpc-status", out IEnumerable<string>? values))
-        {
-            return false;
-        }
-
-        string? raw = null;
-        foreach (string value in values)
-        {
-            raw = value;
-            break;
-        }
-
-        if (raw is null || !int.TryParse(raw.Trim(), out status))
-        {
-            return false;
-        }
-
-        if (headers.TryGetValues("grpc-message", out IEnumerable<string>? messages))
-        {
-            foreach (string value in messages)
-            {
-                message = value;
-                break;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool TryReadTrailerStatus(byte[] body, out int status, out string message)
-    {
-        status = 0;
-        message = string.Empty;
-        int offset = 0;
-        while (offset + 5 <= body.Length)
-        {
-            byte flags = body[offset];
-            uint length = BinaryPrimitives.ReadUInt32BigEndian(body.AsSpan(offset + 1, 4));
-            if (length > int.MaxValue - 5)
-            {
-                return false;
-            }
-
-            int payloadLength = (int)length;
-            if (offset + 5 + payloadLength > body.Length)
-            {
-                return false;
-            }
-
-            if ((flags & 0x80) != 0)
-            {
-                string text = Encoding.ASCII.GetString(body, offset + 5, payloadLength);
-                if (TryParseTrailerText(text, out status, out message))
-                {
-                    return true;
-                }
-            }
-
-            offset += 5 + payloadLength;
-        }
-
-        return false;
-    }
-
-    private static bool TryParseTrailerText(string text, out int status, out string message)
-    {
-        status = 0;
-        message = string.Empty;
-        bool found = false;
-        string[] lines = text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
-        foreach (string line in lines)
-        {
-            int colon = line.IndexOf(':');
-            if (colon <= 0)
-            {
-                continue;
-            }
-
-            string name = line[..colon].Trim();
-            string value = line[(colon + 1)..].Trim();
-            if (name.Equals("grpc-status", StringComparison.OrdinalIgnoreCase)
-                && int.TryParse(value, out int parsed))
-            {
-                status = parsed;
-                found = true;
-            }
-            else if (name.Equals("grpc-message", StringComparison.OrdinalIgnoreCase))
-            {
-                message = value;
-            }
-        }
-
-        return found;
-    }
-
-    private static string PercentDecode(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
+        if (token.Length > 32768) return null;
+        string[] parts = token.Split('.');
+        if (parts.Length != 3 || parts[1].Length > 16384) return null;
         try
         {
-            return Uri.UnescapeDataString(value);
+            string payload = parts[1].Replace('-', '+').Replace('_', '/');
+            payload = payload.PadRight((payload.Length + 3) / 4 * 4, '=');
+            using JsonDocument doc = JsonDocument.Parse(Convert.FromBase64String(payload));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("sub", out var claim) ||
+                claim.ValueKind != JsonValueKind.String)
+                return null;
+            string? subject = claim.GetString();
+            if (subject is null || subject.Length is 0 or > 256) return null;
+            foreach (char c in subject)
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '|' or ':' or '.' or '@'))
+                    return null;
+            return subject;
         }
-        catch (UriFormatException)
+        catch (Exception ex) when (ex is JsonException or FormatException)
         {
-            return value;
+            return null;
         }
     }
 
-    private static UsageReading OkReading(GrokWireSnapshot snapshot, DateTimeOffset now)
+    private static async Task<byte[]?> ReadBoundedBodyAsync(HttpContent content, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > MaxBillingBodyBytes) return null;
+        using Stream stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var buffer = new MemoryStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = await stream.ReadAsync(chunk.AsMemory(), ct).ConfigureAwait(false)) != 0)
+        {
+            if (buffer.Length + read > MaxBillingBodyBytes) return null;
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
+    private static UsageReading OkReading(GrokBillingSnapshot snapshot, DateTimeOffset now)
     {
         double used = Math.Clamp(snapshot.UsedPercent, 0.0, 100.0);
         double remaining = 100.0 - used;
-        DateTimeOffset? resetsAt = snapshot.ResetsAtUnixSeconds is long unix
-            ? DateTimeOffset.FromUnixTimeSeconds(unix)
-            : null;
-        WindowKind kind = GrokWireParser.KindForReset(resetsAt, now);
+        DateTimeOffset? resetsAt = snapshot.ResetsAtUtc;
+        WindowKind kind = snapshot.Kind;
         ReadingStatus status = remaining <= UsageReading.NearLimitRemainingThreshold
             ? ReadingStatus.NearLimit
             : ReadingStatus.Ok;

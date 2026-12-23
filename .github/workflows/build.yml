@@ -37,10 +37,31 @@ jobs:
           if ($env:GITHUB_REF.StartsWith("refs/tags/v") -and $env:GITHUB_REF_NAME.Substring(1) -ne $version) { throw "Tag/version mismatch" }
           dotnet publish src/PlanMeter.App/PlanMeter.App.csproj -c Release -r win-x64 --self-contained -p:Version=$version -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o artifacts
 
+      - name: Build per-user NSIS Setup
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "NSIS installation failed" }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"
+          if (!(Test-Path $nsis)) { $nsis = Join-Path $env:ProgramFiles "NSIS\makensis.exe" }
+          if (!(Test-Path $nsis)) { throw "makensis.exe not found" }
+          $version = (dotnet msbuild src/PlanMeter.App -getProperty:Version).Trim()
+          & $nsis "/DAPP_VERSION=$version" "/DAPP_EXE=$PWD\artifacts\PlanMeter.App.exe" "/DOUTPUT_FILE=$PWD\artifacts\PlanMeter-Setup.exe" "$PWD\packaging\windows\PlanMeter.nsi"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
+      - name: Verify Windows Setup (isolated installer lifecycle)
+        shell: pwsh
+        run: ./packaging/windows/verify-installer.ps1 -Installer artifacts/PlanMeter-Setup.exe -ExpectedExe artifacts/PlanMeter.App.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: PlanMeter
           path: artifacts/PlanMeter.App.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PlanMeter-Windows-Setup
+          path: artifacts/PlanMeter-Setup.exe
+          if-no-files-found: error
 
       - name: Copy release asset
         if: startsWith(github.ref, 'refs/tags/v')
@@ -50,6 +71,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/PlanMeter.exe
+          files: |
+            artifacts/PlanMeter.exe
+            artifacts/PlanMeter-Setup.exe
           generate_release_notes: true
           fail_on_unmatched_files: true
