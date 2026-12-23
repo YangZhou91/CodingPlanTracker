@@ -1,10 +1,14 @@
 # PlanMeter
 
+**English** · [简体中文](README.zh-CN.md)
+
 [![build](https://github.com/YangZhou91/CodingPlanTracker/actions/workflows/build.yml/badge.svg)](https://github.com/YangZhou91/CodingPlanTracker/actions/workflows/build.yml)
 
-A compact, always-on-top Windows widget for **LLM coding-plan quota**. See how much of each plan is left this period — without opening five provider dashboards.
+A compact, always-on-top desktop widget for **LLM coding-plan quota**, available on Windows and Linux. See how much of each plan is left this period without opening multiple provider dashboards.
 
-![PlanMeter widget](docs/widget.svg)
+![PlanMeter floating quota widget on an illustrated Windows desktop](docs/widget-desktop.png)
+
+*Windows desktop context illustration, rendered from the widget artwork with synthetic example values; not a live desktop capture.*
 
 Each row is one plan. The bar is **remaining quota**. The chip is the window that is binding right now (`5H` / `WEEK` / `MONTH`). The number beside it is when that window resets.
 
@@ -46,7 +50,7 @@ Actual native Linux desktop screenshots of version 1.7.0 in mock mode; no real a
 
 ## Requirements
 
-- Windows 10 / 11
+- Windows 10 / 11 or Debian 12/13 amd64 (Linux desktop)
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) to build
 
 ## Run
@@ -75,7 +79,7 @@ Pushing a git tag matching `v*` publishes a GitHub Release with `PlanMeter.exe` 
 
 PlanMeter never phones home. Manual keys live under `%LOCALAPPDATA%\PlanMeter\credentials\` as DPAPI blobs. Codex credentials are read from the local Codex CLI file and are never written back.
 
-## Linux desktop (development)
+## Linux desktop
 
 The Linux host is a separate Avalonia desktop app sharing `PlanMeter.Core`. The existing Windows WPF host and DPAPI credential files are unchanged. On Debian/Ubuntu install `libsecret-tools` and run inside a desktop session with an unlocked Secret Service keyring (for example GNOME Keyring or a compatible service). For .NET 8 development:
 
@@ -99,9 +103,9 @@ dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true
 
 Both desktop widgets check GitHub's public latest stable release on startup and every six hours while open, and offer **Check for updates** in Settings. A newer release is offered only when it contains the matching platform asset and its GitHub SHA-256 digest. Click **Install and restart** to download, verify, stage in a new user-local version directory and launch after the current instance exits. No sudo, no in-place replacement, no provider credentials sent to GitHub; settings and Secret Service remain separate. Temporary files are cleaned on failure. Old binaries remain available; to bypass the managed update redirect and start an old binary, pass `--no-update`. The updater supports Linux x64 ZIP and Windows x64 single-file EXE; it selects only the matching asset. Linux is validated by isolated package launch; Windows native behavior requires Windows acceptance. Published-release installation requires a genuine tagged package; Linux mock mode cannot install or contact GitHub. The tag-triggered Windows and Linux workflows require a tag matching the central version in Directory.Build.props. They attach the portable PlanMeter.exe and PlanMeter-linux-x64.zip as well as the Windows Setup and Debian installer.
 
-## Native installers and startup (1.5.1)
+## Native installers and startup
 
 - Windows: run `PlanMeter-Setup.exe` for a per-user installation, then open PlanMeter from the Start Menu. In Settings → Startup, enable or disable **Start with Windows**. Setup does not elect to start at login on a new install; upgrades preserve an existing opt-in and point it to the installed launcher. Close PlanMeter before upgrading or uninstalling.
-- Debian 12/13 amd64 and compatible desktops: `sudo apt install ./planmeter_1.5.1_amd64.deb`, then launch PlanMeter from the applications menu or `planmeter`. In Settings, **Start PlanMeter when I sign in** writes/removes a per-user XDG autostart entry; it is off by default.
+- Debian 12/13 amd64 and compatible desktops: `sudo apt install ./planmeter_1.7.0_amd64.deb`, then launch PlanMeter from the applications menu or `planmeter`. In Settings, **Start PlanMeter when I sign in** writes/removes a per-user XDG autostart entry; it is off by default.
 - Both installers retain provider credentials and user settings on uninstall. Installer-managed files are removed; user-local staged versions remain with the user data. Automatic startup is not enabled by the package installation. For Debian, turn off startup in Settings before uninstalling to remove the user-owned entry (system package removal must not edit every user's home).
 - The portable Windows EXE and Linux ZIP remain available for the verified built-in updater. Installers are additional CI/release assets. Native CI checks the Windows Setup lifecycle and Debian 12/13 container package install, mock desktop launch and removal; generated artifacts are not a published release until tagged.

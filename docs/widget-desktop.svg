@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="520" viewBox="0 0 1050 520" role="img" aria-label="PlanMeter floating widget on an illustrated Windows desktop">
+  <title>PlanMeter on a Windows desktop</title>
+  <desc>Illustrative Windows-style desktop and mock quota widget. The wallpaper and desktop are original artwork, not a live screenshot.</desc>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop offset="0" stop-color="#d3e8fc"/><stop offset=".55" stop-color="#8bbff2"/><stop offset="1" stop-color="#355d9a"/>
+    </linearGradient>
+    <linearGradient id="ribbon1" x1="0" y1="0" x2=".95" y2="1">
+      <stop stop-color="#d7edff"/><stop offset=".32" stop-color="#83baf1"/><stop offset=".67" stop-color="#3477c6"/><stop offset="1" stop-color="#173c79"/>
+    </linearGradient>
+    <linearGradient id="ribbon2" x1="0" y1=".12" x2="1" y2=".94">
+      <stop stop-color="#bce8ff"/><stop offset=".42" stop-color="#549bdc"/><stop offset=".76" stop-color="#2666ba"/><stop offset="1" stop-color="#224e9f"/>
+    </linearGradient>
+    <linearGradient id="ribbon3" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ecf6ff"/><stop offset=".38" stop-color="#b2d9f9"/><stop offset=".7" stop-color="#70a7df"/><stop offset="1" stop-color="#2d61aa"/>
+    </linearGradient>
+    <linearGradient id="tray" x1="0" x2="0" y1="0" y2="1"><stop stop-color="#eef5fb" stop-opacity=".94"/><stop offset="1" stop-color="#dfeaf6" stop-opacity=".94"/></linearGradient>
+    <filter id="soft-shadow" x="-.3" y="-.5" width="1.6" height="2"><feGaussianBlur stdDeviation="7"/></filter>
+    <clipPath id="desktopClip"><rect width="1050" height="520" rx="12"/></clipPath>
+  </defs>
+  <g clip-path="url(#desktopClip)">
+    <rect width="1050" height="520" fill="url(#wall)"/>
+    <path d="M-70 425 C128 440 230 420 327 306 C416 204 407 68 568 11 C704 -38 905 25 1088 -63 L1088 529 H-70Z" fill="url(#ribbon1)"/>
+    <path d="M-84 515 C117 475 207 357 270 253 C343 128 457 79 611 111 C759 144 859 235 1086 146 L1086 520Z" fill="url(#ribbon2)"/>
+    <path d="M-50 455 C77 411 178 414 306 469 C431 523 559 473 657 360 C749 253 890 153 1079 209 L1079 520 L-50 520Z" fill="url(#ribbon3)"/>
+    <path d="M-10 506 C172 474 245 512 359 513 C522 513 598 429 668 370 C791 265 932 270 1080 332 L1080 520Z" fill="#2b64ac" opacity=".42"/>
+    <path d="M-40 453 C95 417 196 421 306 469 C431 523 559 473 657 360 C749 253 890 153 1079 209" stroke="#d9efff" stroke-width="2" opacity=".45" fill="none"/>
+    <g transform="translate(39 39)" text-anchor="middle" font-family="Segoe UI, sans-serif" fill="#173658">
+      <rect x="2" y="13" width="37" height="27" rx="4" fill="#e2edef" stroke="#7296b8"/>
+      <path d="M4 12h14l5 5h18v21H2V15z" fill="#ffcf68" stroke="#bd9747" stroke-width=".8"/>
+      <path d="M4 19h37v19H2z" fill="#ffe19a"/>
+      <text x="21" y="56" font-size="11" fill="#1a3a5b">Projects</text>
+    </g>
+    <g transform="translate(658 54) scale(1.24)">
+      <rect x="-1" y="8" width="282" height="150" rx="8" fill="#0c274b" opacity=".26" filter="url(#soft-shadow)"/>
+      <rect width="280" height="150" rx="7" fill="#f5f5f5" stroke="#cfd4d8"/>
+      <g><style>
+    .name { font: 13px "Segoe UI Variable Text", "Segoe UI", sans-serif; fill: #1A1A1A; }
+    .chip, .time { font: 600 11px "Segoe UI Variable Text", "Segoe UI", sans-serif; fill: #5A5A5A; }
+  </style>
+
+  <!-- Z.ai: remaining 100%, WEEK, no compact reset -->
+  <text class="name" x="12" y="25">Z.ai</text>
+  <rect x="102" y="22" width="88" height="3" rx="1" fill="#E0E0E0"/>
+  <rect x="102" y="22" width="88" height="3" rx="1" fill="#0E7A4A"/>
+  <rect x="198" y="11" width="46" height="20" rx="2" fill="#FFFFFF" stroke="#E0E0E0"/>
+  <text class="chip" x="221" y="25" text-anchor="middle">WEEK</text>
+  <line x1="12" y1="34" x2="268" y2="34" stroke="#E0E0E0"/>
+
+  <!-- Grok: remaining 97%, WEEK, 6d -->
+  <text class="name" x="12" y="52">Grok</text>
+  <rect x="102" y="49" width="88" height="3" rx="1" fill="#E0E0E0"/>
+  <rect x="102" y="49" width="85" height="3" rx="1" fill="#0E7A4A"/>
+  <rect x="198" y="38" width="46" height="20" rx="2" fill="#FFFFFF" stroke="#E0E0E0"/>
+  <text class="chip" x="221" y="52" text-anchor="middle">WEEK</text>
+  <text class="time" x="250" y="52">6d</text>
+  <line x1="12" y1="61" x2="268" y2="61" stroke="#E0E0E0"/>
+
+  <!-- OpenCode GO: remaining 8%, MONTH, 1d -->
+  <text class="name" x="12" y="79">OpenCode GO</text>
+  <rect x="102" y="76" width="88" height="3" rx="1" fill="#E0E0E0"/>
+  <rect x="102" y="76" width="7" height="3" rx="1" fill="#0E7A4A"/>
+  <rect x="198" y="65" width="46" height="20" rx="2" fill="#FFFFFF" stroke="#E0E0E0"/>
+  <text class="chip" x="221" y="79" text-anchor="middle">MONTH</text>
+  <text class="time" x="250" y="79">1d</text>
+  <line x1="12" y1="88" x2="268" y2="88" stroke="#E0E0E0"/>
+
+  <!-- MiniMax: remaining 90%, 5H, 3h -->
+  <text class="name" x="12" y="106">MiniMax</text>
+  <rect x="102" y="103" width="88" height="3" rx="1" fill="#E0E0E0"/>
+  <rect x="102" y="103" width="79" height="3" rx="1" fill="#0E7A4A"/>
+  <rect x="198" y="92" width="46" height="20" rx="2" fill="#FFFFFF" stroke="#E0E0E0"/>
+  <text class="chip" x="221" y="106" text-anchor="middle">5H</text>
+  <text class="time" x="250" y="106">3h</text>
+  <line x1="12" y1="115" x2="268" y2="115" stroke="#E0E0E0"/>
+
+  <!-- Codex: remaining 88%, 5H, 4h -->
+  <text class="name" x="12" y="133">Codex</text>
+  <rect x="102" y="130" width="88" height="3" rx="1" fill="#E0E0E0"/>
+  <rect x="102" y="130" width="77" height="3" rx="1" fill="#0E7A4A"/>
+  <rect x="198" y="119" width="46" height="20" rx="2" fill="#FFFFFF" stroke="#E0E0E0"/>
+  <text class="chip" x="221" y="133" text-anchor="middle">5H</text>
+  <text class="time" x="250" y="133">4h</text></g>
+    </g>
+    <rect x="0" y="474" width="1050" height="46" fill="url(#tray)"/>
+    <path d="M0 474h1050" stroke="#fff" stroke-opacity=".75"/>
+    <g transform="translate(361 487)">
+      <g fill="#1674df"><rect width="9" height="9" rx="1"/><rect x="11" width="9" height="9" rx="1"/><rect y="11" width="9" height="9" rx="1"/><rect x="11" y="11" width="9" height="9" rx="1"/></g>
+    </g>
+    <g transform="translate(397 481)">
+      <rect width="104" height="33" rx="16" fill="#ffffff" fill-opacity=".72" stroke="#d0dce8"/>
+      <circle cx="18" cy="15" r="5.2" fill="none" stroke="#41546c" stroke-width="1.7"/><path d="m22 19 4.5 4.5" stroke="#41546c" stroke-width="1.7" stroke-linecap="round"/>
+      <text x="34" y="20.7" font-family="Segoe UI,sans-serif" font-size="12" fill="#41546c">Search</text>
+    </g>
+    <g transform="translate(519 486)"><path d="M0 2h9l4 4h14v15H0z" fill="#eab64d"/><path d="M1 7h27l-3 15H1z" fill="#ffda77" stroke="#d4a744"/></g>
+    <g transform="translate(559 484)"><rect width="27" height="25" rx="5" fill="#1b304d"/><path d="m6 8 5 4-5 4M14 17h6" stroke="#b7eaff" stroke-width="1.7" fill="none" stroke-linecap="round"/></g>
+    <g transform="translate(601 484)"><rect width="27" height="25" rx="5" fill="#2266b8"/><path d="M5 7h17M5 12h12M5 17h15" stroke="#d8edff" stroke-width="1.6" stroke-linecap="round"/></g>
+    <g transform="translate(642 484)"><rect width="27" height="25" rx="6" fill="#e4f7ed" stroke="#8ac4a4"/><rect x="5" y="13" width="4" height="8" rx="1" fill="#0e7a4a"/><rect x="11.5" y="8" width="4" height="13" rx="1" fill="#0e7a4a"/><rect x="18" y="4" width="4" height="17" rx="1" fill="#0e7a4a"/><rect x="10" y="29" width="7" height="2" rx="1" fill="#1c77c5"/></g>
+    <g transform="translate(875 489)" fill="none" stroke="#304760" stroke-width="1.7" stroke-linecap="round">
+      <path d="m0 7 5-5 5 5"/><path d="M22 7c5-5 11-5 16 0m-13 4c3-3 7-3 10 0m-7 4c1-1 3-1 4 0"/>
+      <path d="M48 6h4l6-5v18l-6-5h-4z"/><path d="M62 5c3 3 3 8 0 12"/>
+      <rect x="73" y="4" width="17" height="12" rx="2"/><path d="M91 8h2v4h-2"/><rect x="76" y="7" width="10" height="6" fill="#304760" stroke="none"/>
+    </g>
+    <g font-family="Segoe UI, sans-serif" font-size="11.5" fill="#22364e" text-anchor="end"><text x="1034" y="495">10:30 AM</text><text x="1034" y="508">12/23/2026</text></g>
+  </g>
+  <rect x=".5" y=".5" width="1049" height="519" rx="12" fill="none" stroke="#b9cde3"/>
+</svg>
