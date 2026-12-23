@@ -1,5 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
+using PlanMeter.Core.Win32;
+using Serilog;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -13,8 +15,10 @@ namespace PlanMeter.App.Win32;
 /// app continues uninterrupted (ROADMAP Phase-1 SC#1).
 /// </summary>
 /// <remarks>
+/// The foreground overlap check is independent of provider polling and only raises the
+/// widget when a visible foreign foreground window is actually above it.
 /// Pitfall 4: <c>Topmost="True"</c> is set ONCE in XAML; this class NEVER re-asserts
-/// Topmost on a refresh tick. A debounced re-assert runs ONLY on <c>WM_WINDOWPOSCHANGED</c>
+/// Topmost on a provider refresh tick. The style-loss re-assert runs on <c>WM_WINDOWPOSCHANGED</c>
 /// reporting an actual loss of topmost — and only if <c>AllowTopmostReassert</c> is true
 /// (kept false for Phase 1; Plan 01-02 wires the full re-assert path).
 /// </remarks>
@@ -40,6 +44,56 @@ public static class WindowExtensions
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out FullscreenGeometry.RECT rect);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+
+    private const uint GW_HWNDPREV = 3;
+    private static readonly TopmostRecovery Recovery = new();
+
+    /// <summary>Recover actual z-order occlusion without moving or activating any window.</summary>
+    public static void RecoverForegroundOverlap(Window window)
+    {
+        if (!window.IsVisible || window.WindowState == WindowState.Minimized)
+            return;
+        IntPtr widget = new WindowInteropHelper(window).Handle;
+        IntPtr foreground = GetForegroundWindow();
+        if (widget == IntPtr.Zero || foreground == IntPtr.Zero || foreground == widget)
+            return;
+        if (GetWindowThreadProcessId(foreground, out uint pid) == 0 ||
+            !GetWindowRect(widget, out var widgetRect) ||
+            !GetWindowRect(foreground, out var foregroundRect))
+            return;
+
+        var observation = new TopmostObservation(
+            IsWindowVisible(widget) && !IsIconic(widget),
+            IsWindowVisible(foreground) && !IsIconic(foreground),
+            pid == (uint)Environment.ProcessId,
+            FullscreenDetector.IsForegroundFullscreen(),
+            widgetRect, foregroundRect,
+            TopmostRecovery.IsAbove(foreground, widget, hwnd => GetWindow(hwnd, GW_HWNDPREV)));
+        if (!Recovery.ShouldAttempt(observation, Environment.TickCount64))
+            return;
+
+        // Re-check after collecting the snapshot; focus or fullscreen may have changed.
+        if (GetForegroundWindow() != foreground || !window.IsVisible ||
+            !IsWindowVisible(widget) || IsIconic(widget) ||
+            FullscreenDetector.IsForegroundFullscreen())
+            return;
+        bool success = SetWindowPos(widget, new IntPtr(HWND_TOPMOST), 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        Log.Information("PlanMeter: foreground overlap recovery attempted; success={Success}.", success);
+    }
 
     /// <summary>
     /// Apply <c>WS_EX_TOPMOST | WS_EX_NOACTIVATE</c> to <paramref name="window"/> and

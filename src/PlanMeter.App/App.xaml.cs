@@ -579,27 +579,29 @@ public partial class App : Application
                     isFullscreen = false;
                 }
 
-                // Only marshal on state change to avoid unnecessary UI-thread work.
-                if (isFullscreen == wasFullscreen)
-                {
-                    continue;
-                }
+                bool visibilityChanged = isFullscreen != wasFullscreen;
                 wasFullscreen = isFullscreen;
+                if (isFullscreen && !visibilityChanged)
+                    continue;
 
                 try
                 {
-                    var newVisibility = isFullscreen ? Visibility.Collapsed : Visibility.Visible;
-                    Dispatcher.InvokeAsync(() =>
+                    await Dispatcher.InvokeAsync(() =>
                     {
-                        if (MainWindow is not null)
-                        {
-                            MainWindow.Visibility = newVisibility;
-                        }
-                    });
+                        if (MainWindow is not { } window) return;
+                        if (visibilityChanged)
+                            window.Visibility = isFullscreen ? Visibility.Collapsed : Visibility.Visible;
+                        if (!isFullscreen)
+                            WindowExtensions.RecoverForegroundOverlap(window);
+                    }, System.Windows.Threading.DispatcherPriority.Background, cts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
                 }
                 catch (ObjectDisposedException)
                 {
-                    // Dispatcher shut down — normal exit.
+                    break;
                 }
             }
         });
