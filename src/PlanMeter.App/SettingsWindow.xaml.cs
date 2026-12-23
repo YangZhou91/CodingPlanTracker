@@ -19,6 +19,8 @@ using PlanMeter.Core.Credentials;
 using PlanMeter.Core.Http;
 using PlanMeter.Core.Models;
 using PlanMeter.Core.Polling;
+using PlanMeter.Core.Presentation;
+using System.Windows.Data;
 using PlanMeter.Core.Store;
 
 namespace PlanMeter.App;
@@ -125,6 +127,18 @@ public partial class SettingsWindow : Window
         _bootShortcuts = bootShortcuts ?? throw new ArgumentNullException(nameof(bootShortcuts));
 
         InitializeComponent();
+        ApplySettingsPalette();
+        _themeSource.ThemeChanged += ApplySettingsPalette;
+        Closed += (_,_) => _themeSource.ThemeChanged -= ApplySettingsPalette;
+        SidebarVersionText.Text = $"Version {WindowsUpdates.Current.ToString(3)}";
+        foreach (var page in SettingsPresentation.Pages)
+        {
+            var item = new ListBoxItem { Tag=page, Content=$"{SettingsPresentation.Glyph(page)}    {page}" };
+            AutomationProperties.SetName(item, page.ToString());
+            PageNavigation.Items.Add(item);
+        }
+        PageNavigation.SelectedIndex=0;
+        UpdateEnabledCount();
         CurrentVersionText.Text=$"Version {WindowsUpdates.Current.ToString(3)}";
         CheckUpdateButton.IsEnabled=WindowsUpdates.Supported;
         RenderReleaseUpdate();
@@ -156,6 +170,8 @@ public partial class SettingsWindow : Window
         ProxyAddressBox.Text = _proxySource.Address;
         ProxyAddressBox.IsEnabled = _proxySource.Enabled;
         ProxyToggle.Click += ProxyToggle_Click;
+        ProxyToggle.Click += (_,_) => RefreshRoutingLabel();
+        RefreshRoutingLabel();
         ProxyAddressBox.LostFocus += ProxyAddressBox_LostFocus;
         ProxyAddressBox.KeyDown += ProxyAddressBox_KeyDown;
 
@@ -165,6 +181,32 @@ public partial class SettingsWindow : Window
         BootToggle.Click += BootToggle_Click;
 
         Loaded += OnLoaded;
+    }
+
+    private void ApplySettingsPalette()
+    {
+        foreach(var pair in SettingsPresentation.Palette(_themeSource.IsDark))
+            Resources["Settings."+pair.Key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(pair.Value));
+    }
+    private void UpdateEnabledCount() => EnabledCountText.Text = $"{_registry.Enabled.Count()} of {_registry.All.Count()} enabled";
+    private void RefreshRoutingLabel() => ProxyRoutingTitle.Text = _proxySource.Enabled ? "Through HTTP proxy" : "Direct (proxy disabled)";
+    private void PageNavigation_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PageNavigation.SelectedItem is not ListBoxItem { Tag: SettingsPage page } || ProvidersPage is null) return;
+        ProvidersPage.Visibility=page==SettingsPage.Providers?Visibility.Visible:Visibility.Collapsed;
+        GeneralPage.Visibility=page==SettingsPage.General?Visibility.Visible:Visibility.Collapsed;
+        NetworkPage.Visibility=page==SettingsPage.Network?Visibility.Visible:Visibility.Collapsed;
+        UpdatesPage.Visibility=page==SettingsPage.Updates?Visibility.Visible:Visibility.Collapsed;
+        EnabledBadge.Visibility=page==SettingsPage.Providers?Visibility.Visible:Visibility.Collapsed;
+        PageTitle.Text=page.ToString();
+        PageDescription.Text=SettingsPresentation.Description(page);
+        PageScroll.ScrollToTop();
+    }
+    private void MinimizeButton_Click(object sender,RoutedEventArgs e) => WindowState=WindowState.Minimized;
+    private void OpenReleases_Click(object sender,RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://github.com/YangZhou91/CodingPlanTracker/releases"){UseShellExecute=true}); }
+        catch { UpdateStatusText.Text="Could not open GitHub Releases."; }
     }
 
     private readonly CancellationTokenSource _updateCancellation=new();
@@ -466,6 +508,7 @@ public partial class SettingsWindow : Window
 
         // (3) live-apply only after the write succeeded.
         _registry.SetEnabled(id, isChecked);
+        UpdateEnabledCount();
         var poller = _pollers.FirstOrDefault(p => p.Id == id);
         if (poller is not null)
         {
@@ -626,6 +669,9 @@ public partial class SettingsWindow : Window
         // (D-13/D-14); nothing needs realigning on reopen.
 
         MaxHeight = SystemParameters.WorkArea.Height - 16;
+        MaxWidth = SystemParameters.WorkArea.Width - 16;
+        MinWidth = Math.Min(MinWidth, MaxWidth);
+        MinHeight = Math.Min(MinHeight, MaxHeight);
 
         Rect wa = SystemParameters.WorkArea;
         if (Top < wa.Top)
@@ -722,152 +768,97 @@ public partial class SettingsWindow : Window
             _adapter = adapter;
             _keyStore = owner._keyStoreFactory(adapter.Id);
 
-            // T-15-07 — SetResourceReference so an open Settings window tracks the
-            // theme swap (FindResource would bake the brush at construction).
-            Root = new Border
-            {
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(2),
-                Padding = new Thickness(12, 8, 12, 8),
-                Margin = new Thickness(0, 0, 0, 8),
-            };
-            Root.SetResourceReference(Border.BackgroundProperty, "Brush.Surface.Elevated");
-            Root.SetResourceReference(Border.BorderBrushProperty, "Brush.Divider");
-
-            var cardContent = new StackPanel { Orientation = Orientation.Vertical };
-
-            // Header row (Grid): provider name (Body 13 Semibold, OnSurface) in column 0;
-            // the enable/disable toggle (ProviderToggle style) right-aligned in column 1.
-            // UI-SPEC §Provider card header: AutomationProperties.Name = "Enable {Provider}",
-            // NO visible label — the provider name is the row label; the switch's on/off is
-            // self-evident. IsChecked reflects the CURRENT enabled-set (enabled + disabled
-            // both render via registry.All — D-03).
-            var header = new Grid();
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var nameText = new TextBlock
-            {
-                Text = adapter.DisplayName,
-                Style = (Style)owner.FindResource("TextBodyStyle"),
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            // T-15-07 / debug settings-provider-name-missing — SetResourceReference so an
-            // open Settings window tracks the theme swap. FindResource bakes the brush at
-            // construction: dark OnSurface (#EDF4EF) stays near-white after Light apply.
-            nameText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface");
-            header.Children.Add(nameText);
-
-            var toggle = new ToggleButton
-            {
-                Style = (Style)owner.FindResource("ProviderToggle"),
-                IsChecked = owner._registry.IsEnabled(adapter.Id),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            // Click (not Checked/Unchecked) so the W3 programmatic IsChecked revert never
-            // re-enters the handler.
-            toggle.Click += (_, _) => owner.ToggleProvider_Click(adapter, toggle);
-            AutomationProperties.SetName(toggle, $"Enable {adapter.DisplayName}");
-            Grid.SetColumn(toggle, 1);
-            header.Children.Add(toggle);
-
+            Root = new Border { BorderThickness=new Thickness(0,0,0,1), Padding=new Thickness(14,12,14,12) };
+            Root.SetResourceReference(Border.BorderBrushProperty,"Settings.Border");
+            var cardContent = new StackPanel();
+            var header = new Grid { MinHeight=48 };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(3,GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(2,GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(72) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(138) });
+            var provider = new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center };
+            var monogram = new Border { Width=36, Height=36, CornerRadius=new CornerRadius(9), Margin=new Thickness(0,0,10,0),
+                Child=new TextBlock { Text=adapter.DisplayName.Substring(0,1).ToUpperInvariant(), FontSize=17, FontWeight=FontWeights.Bold,
+                    HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center } };
+            monogram.SetResourceReference(Border.BackgroundProperty,"Settings.AccentTint");
+            ((TextBlock)monogram.Child).SetResourceReference(TextBlock.ForegroundProperty,"Settings.AccentText");
+            provider.Children.Add(monogram);
+            var titles=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+            titles.Children.Add(new TextBlock {Text=adapter.DisplayName, FontWeight=FontWeights.SemiBold});
+            titles.Children.Add(new TextBlock {Text=adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?"API key":"Local CLI", Style=(Style)owner.FindResource("SettingsMuted")});
+            provider.Children.Add(titles); header.Children.Add(provider);
+            var toggle=new ToggleButton {Style=(Style)owner.FindResource("SettingsSwitch"),IsChecked=owner._registry.IsEnabled(adapter.Id),
+                HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center};
+            toggle.Click += (_,_) => owner.ToggleProvider_Click(adapter,toggle);
+            AutomationProperties.SetName(toggle,$"Enable {adapter.DisplayName}");
+            Grid.SetColumn(toggle,2); Panel.SetZIndex(toggle,2); header.Children.Add(toggle);
             cardContent.Children.Add(header);
+            Root.Child=cardContent;
+            void AddSummary(UIElement element) { Grid.SetColumn(element,1); Grid.SetColumnSpan(element,3); header.Children.Add(element); }
 
-            // D-01/D-03 (10-03) — three-state Grok login card (not-logged-in / code-pending /
-            // logged-in) sharing one grid cell, mirroring the key-card swap idiom. Checked
-            // BEFORE RequiresManualKey so a flagged provider never falls through to a key field.
             if (adapter.SupportsOAuthLogin)
             {
-                var oauthSwap = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-                _oauthNotLoggedInBlock = BuildOAuthNotLoggedInBlock();
-                _oauthCodePendingBlock = BuildOAuthCodePendingBlock();
-                _oauthLoggedInBlock = BuildOAuthLoggedInBlock();
-                oauthSwap.Children.Add(_oauthNotLoggedInBlock);
-                oauthSwap.Children.Add(_oauthCodePendingBlock);
-                oauthSwap.Children.Add(_oauthLoggedInBlock);
-                cardContent.Children.Add(oauthSwap);
-                Root.Child = cardContent;
-
-                if (owner._grokTokenManager.HasStoredToken)
-                {
-                    ShowOAuthLoggedIn();
-                }
-                else
-                {
-                    ShowOAuthNotLoggedIn();
-                }
-
-                owner.Closed += (_, _) => CancelOAuthFlow();
+                _oauthNotLoggedInBlock=BuildOAuthNotLoggedInBlock();
+                _oauthLoggedInBlock=BuildOAuthLoggedInBlock();
+                _oauthCodePendingBlock=BuildOAuthCodePendingBlock();
+                AddSummary(_oauthNotLoggedInBlock); AddSummary(_oauthLoggedInBlock);
+                cardContent.Children.Add(_oauthCodePendingBlock);
+                if(owner._grokTokenManager.HasStoredToken) ShowOAuthLoggedIn(); else ShowOAuthNotLoggedIn();
+                owner.Closed += (_,_) => CancelOAuthFlow();
                 return;
             }
-
-            if (!adapter.RequiresManualKey)
+            if(!adapter.RequiresManualKey)
             {
-                // D-10 — keyless providers render name + toggle only.
-                Root.Child = cardContent;
-                return;
+                var row=SummaryGrid();
+                row.Children.Add(BadgeText("Local session",true));
+                var automatic=new TextBlock { Text="Automatic", HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center, Style=(Style)owner.FindResource("SettingsMuted") };
+                Grid.SetColumn(automatic,2);row.Children.Add(automatic);AddSummary(row);return;
             }
-
-            var swapGrid = new Grid { Margin = new Thickness(0, 4, 0, 0) };
-
-            _statusBlock = BuildStatusBlock();
-            _editBlock = BuildEditBlock();
-            _clearConfirmBlock = BuildClearConfirmBlock();
-
-            // All three blocks share the single grid cell; exactly one is visible at a time.
-            swapGrid.Children.Add(_statusBlock);
-            swapGrid.Children.Add(_editBlock);
-            swapGrid.Children.Add(_clearConfirmBlock);
-
-            cardContent.Children.Add(swapGrid);
-            Root.Child = cardContent;
-
-            ShowStatusBlock(saved: _keyStore.BlobPathExists());
+            _statusBlock=BuildStatusBlock(); AddSummary(_statusBlock);
+            _editBlock=BuildEditBlock(); _clearConfirmBlock=BuildClearConfirmBlock();
+            cardContent.Children.Add(_editBlock);cardContent.Children.Add(_clearConfirmBlock);
+            ShowStatusBlock(_keyStore.BlobPathExists());
         }
+
+        private static Grid SummaryGrid()
+        {
+            var row=new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(1,GridUnitType.Star)});
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(72)});
+            row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(138)});
+            return row;
+        }
+        private static Border Badge(TextBlock text,bool positive)
+        {
+            text.FontSize=12; text.FontWeight=FontWeights.SemiBold; text.TextWrapping=TextWrapping.Wrap;
+            text.SetResourceReference(TextBlock.ForegroundProperty,positive?"Settings.AccentText":"Settings.Muted");
+            var badge=new Border { Child=text, Padding=new Thickness(9,5,9,5), CornerRadius=new CornerRadius(12),
+                HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center };
+            badge.SetResourceReference(Border.BackgroundProperty,positive?"Settings.AccentTint":"Settings.Panel");
+            return badge;
+        }
+        private static Border BadgeText(string text,bool positive)=>Badge(new TextBlock {Text=text},positive);
+        private Border _statusBadge=null!;
 
         /// <summary>Key-status block (default): status + Edit key… / Clear saved key.</summary>
         private UIElement BuildStatusBlock()
         {
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            _statusText = new TextBlock
-            {
-                Text = _keyStore.BlobPathExists() ? "Saved ✓" : "No key",
-                Style = (Style)_owner.FindResource("TextLabelStyle"),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            _statusText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface.Dimmed");
-            row.Children.Add(_statusText);
-
-            var actions = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-
-            var editButton = new Button
-            {
-                Content = "Edit key…",
-                Padding = new Thickness(12, 4, 12, 4),
-                Margin = new Thickness(0, 0, 8, 0),
-            };
-            editButton.Click += EditButton_Click;
+            var row=SummaryGrid();
+            _statusText=new TextBlock();
+            _statusBadge=Badge(_statusText,_keyStore.BlobPathExists());
+            row.Children.Add(_statusBadge);
+            var actions=new StackPanel {Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Center};
+            var editButton=new Button {Content="Edit key",Padding=new Thickness(9,5,9,5),Margin=new Thickness(0,0,5,0)};
+            editButton.Click+=EditButton_Click;
             actions.Children.Add(editButton);
-
-            _clearButton = new Button
-            {
-                Content = "Clear saved key",
-                Padding = new Thickness(12, 4, 12, 4),
-                IsEnabled = _keyStore.BlobPathExists(),
-            };
-            _clearButton.Click += ClearButton_Click;
+            _clearButton=new Button {Content="…",Width=34,Padding=new Thickness(0),IsEnabled=_keyStore.BlobPathExists()};
+            AutomationProperties.SetName(_clearButton,$"More actions for {_adapter.DisplayName}");
+            var menu=new ContextMenu();
+            var clear=new MenuItem {Header="Clear saved key"};
+            clear.Click+=ClearButton_Click;menu.Items.Add(clear);
+            _clearButton.ContextMenu=menu;_clearButton.Click+=(_,_)=> { menu.PlacementTarget=_clearButton;menu.IsOpen=true; };
             actions.Children.Add(_clearButton);
-
-            Grid.SetColumn(actions, 1);
-            row.Children.Add(actions);
+            Grid.SetColumn(actions,2);row.Children.Add(actions);
             return row;
         }
 
@@ -885,9 +876,10 @@ public partial class SettingsWindow : Window
                 MaxLength = 4096,
                 // W5 — scrolls horizontally, never wraps: a WPF PasswordBox is inherently
                 // single-line, so overflow text scrolls horizontally by default.
-                Background = (Brush)_owner.FindResource("Brush.Surface.Elevated"),
                 Margin = new Thickness(0, 0, 0, 4),
             };
+            _keyInput.SetResourceReference(PasswordBox.BackgroundProperty,"Settings.Panel");
+            _keyInput.SetResourceReference(PasswordBox.ForegroundProperty,"Settings.Ink");
             AutomationProperties.SetName(_keyInput, $"{_adapter.DisplayName} API key");
             // W5 — Save is disabled until the field is non-empty.
             _keyInput.PasswordChanged += (_, _) => _saveButton.IsEnabled = _keyInput.Password.Length > 0;
@@ -896,7 +888,7 @@ public partial class SettingsWindow : Window
 
             var hint = new TextBlock
             {
-                Text = "Stored encrypted with Windows DPAPI. PlanMeter never sends this key anywhere except api.z.ai.",
+                Text = "Stored encrypted with Windows DPAPI. Used only to validate this provider.",
                 Style = (Style)_owner.FindResource("TextBodyStyle"),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 8),
@@ -1000,7 +992,9 @@ public partial class SettingsWindow : Window
         private void ShowStatusBlock(bool saved)
         {
             // D-08 — status is Saved ✓ / No key ONLY; the value is never echoed.
-            _statusText.Text = saved ? "Saved ✓" : "No key";
+            _statusText.Text = saved ? "Key saved" : "No key";
+            _statusText.SetResourceReference(TextBlock.ForegroundProperty,saved?"Settings.AccentText":"Settings.Muted");
+            _statusBadge.SetResourceReference(Border.BackgroundProperty,saved?"Settings.AccentTint":"Settings.Panel");
             _clearButton.IsEnabled = saved;
             ShowBlock(_statusBlock);
         }
@@ -1195,27 +1189,13 @@ public partial class SettingsWindow : Window
 
         private UIElement BuildOAuthNotLoggedInBlock()
         {
-            var block = new StackPanel { Orientation = Orientation.Vertical };
-            _oauthIdleStatus = new TextBlock
-            {
-                Text = "Not logged in",
-                Style = (Style)_owner.FindResource("TextLabelStyle"),
-            };
-            _oauthIdleStatus.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface.Dimmed");
-            block.Children.Add(_oauthIdleStatus);
-
-            var loginButton = new Button
-            {
-                Content = "Login…",
-                Padding = new Thickness(12, 4, 12, 4),
-                Margin = new Thickness(0, 4, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                IsEnabled = true,
-            };
-            AutomationProperties.SetName(loginButton, $"Login to {_adapter.DisplayName}");
-            loginButton.Click += OAuthLoginButton_Click;
-            block.Children.Add(loginButton);
-            return block;
+            var block=SummaryGrid();
+            _oauthIdleStatus=new TextBlock {Text="Not logged in"};
+            block.Children.Add(Badge(_oauthIdleStatus,false));
+            var loginButton=new Button {Content="Log in",HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
+            AutomationProperties.SetName(loginButton,$"Login to {_adapter.DisplayName}");
+            loginButton.Click+=OAuthLoginButton_Click;
+            Grid.SetColumn(loginButton,2);block.Children.Add(loginButton);return block;
         }
 
         private UIElement BuildOAuthCodePendingBlock()
@@ -1279,29 +1259,10 @@ public partial class SettingsWindow : Window
 
         private UIElement BuildOAuthLoggedInBlock()
         {
-            var row = new Grid { Visibility = Visibility.Collapsed };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var loggedInText = new TextBlock
-            {
-                Text = "Logged in ✓",
-                Style = (Style)_owner.FindResource("TextLabelStyle"),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            loggedInText.SetResourceReference(TextBlock.ForegroundProperty, "Brush.OnSurface.Dimmed");
-            row.Children.Add(loggedInText);
-
-            var logoutButton = new Button
-            {
-                Content = "Logout",
-                Padding = new Thickness(12, 4, 12, 4),
-                HorizontalAlignment = HorizontalAlignment.Right,
-            };
-            logoutButton.Click += OAuthLogoutButton_Click;
-            Grid.SetColumn(logoutButton, 1);
-            row.Children.Add(logoutButton);
-            return row;
+            var row=SummaryGrid(); row.Visibility=Visibility.Collapsed;
+            row.Children.Add(BadgeText("Logged in",true));
+            var logoutButton=new Button {Content="Log out",HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
+            logoutButton.Click+=OAuthLogoutButton_Click; Grid.SetColumn(logoutButton,2);row.Children.Add(logoutButton);return row;
         }
 
         private void ShowOAuthNotLoggedIn(string? message = null)

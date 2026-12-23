@@ -41,6 +41,8 @@ dotnet run --project src/PlanMeter.App
 
 Right-click the widget → **Settings…** to add keys, log in to Grok, or enable providers.
 
+Grok Build usage uses the first-party CLI credits JSON endpoint (`cli-chat-proxy.grok.com/v1/billing?format=credits`) with PlanMeter’s own device-authorized OAuth session. The prior web billing route is retired. A billing HTTP 403 is an access error, not a request to log in again; the credential remains stored. A 401 has one bounded renewal attempt. No account token is copied from the Grok CLI.
+
 ## Build
 
 ```bash
@@ -69,7 +71,7 @@ dotnet run --project src/PlanMeter.Linux           # actual providers and local 
 
 The native Linux window provides enabled-provider controls, quota and reset time, manual refresh, credential validation, Grok device authorization, polling interval, theme and proxy settings. Mock mode is explicitly labeled; it never reads real accounts or writes configuration. Linux manual keys and PlanMeter-owned tokens use Secret Service under the current desktop session; no insecure file fallback. If an OS keyring is unavailable, credential operations fail rather than saving plaintext. The Codex credential source stays read-only. Linux starts without assuming a local Clash proxy; configure it explicitly if needed.
 
-Use the Linux Actions lane for native Xvfb smoke and packaging; Windows-native DPAPI/COM tests are explicitly skipped only outside Windows. Fullscreen auto-hide and desktop autostart parity are not yet provided on Linux; compositor topmost behavior can vary. Native live authorization and real keyring environments must be verified separately from the mock preview.
+Use the Linux Actions lane for native Xvfb smoke and packaging; Windows-native DPAPI/COM tests are explicitly skipped only outside Windows. Fullscreen auto-hide parity is not yet provided on Linux; compositor topmost behavior can vary. Native live authorization and real keyring environments must be verified separately from the mock preview.
 
 ```bash
 dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true -o artifacts/linux-x64
@@ -77,4 +79,11 @@ dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true
 
 ### Desktop version updates
 
-Both desktop widgets check GitHub's public latest stable release on startup and every six hours while open, and offers **Check for updates** in Settings. A newer release is offered only when it contains the matching `PlanMeter-linux-x64.zip` asset and its GitHub SHA-256 digest. Click **Install and restart** to download, verify, stage in a new user-local version directory and launch after the current instance exits. No sudo, no in-place replacement, no provider credentials sent to GitHub; settings and Secret Service remain separate. Temporary files are cleaned on failure. Old binaries remain available; to bypass the managed update redirect and start an old binary, pass `--no-update`. The updater supports Linux x64 ZIP and Windows x64 single-file EXE; it selects only the matching asset. Linux is validated by isolated package launch; Windows native behavior requires Windows acceptance. Published-release installation requires a genuine tagged package; Linux mock mode cannot install or contact GitHub. The tag-triggered Windows and Linux workflows require a tag matching the central version in Directory.Build.props. They attach PlanMeter.exe and PlanMeter-linux-x64.zip. The local candidate is 1.5.0; upstream v1.4.0 remains unchanged.
+Both desktop widgets check GitHub's public latest stable release on startup and every six hours while open, and offer **Check for updates** in Settings. A newer release is offered only when it contains the matching platform asset and its GitHub SHA-256 digest. Click **Install and restart** to download, verify, stage in a new user-local version directory and launch after the current instance exits. No sudo, no in-place replacement, no provider credentials sent to GitHub; settings and Secret Service remain separate. Temporary files are cleaned on failure. Old binaries remain available; to bypass the managed update redirect and start an old binary, pass `--no-update`. The updater supports Linux x64 ZIP and Windows x64 single-file EXE; it selects only the matching asset. Linux is validated by isolated package launch; Windows native behavior requires Windows acceptance. Published-release installation requires a genuine tagged package; Linux mock mode cannot install or contact GitHub. The tag-triggered Windows and Linux workflows require a tag matching the central version in Directory.Build.props. They attach the portable PlanMeter.exe and PlanMeter-linux-x64.zip as well as the Windows Setup and Debian installer.
+
+## Native installers and startup (1.5.1)
+
+- Windows: run `PlanMeter-Setup.exe` for a per-user installation, then open PlanMeter from the Start Menu. In Settings → Startup, enable or disable **Start with Windows**. Setup does not elect to start at login on a new install; upgrades preserve an existing opt-in and point it to the installed launcher. Close PlanMeter before upgrading or uninstalling.
+- Debian 12/13 amd64 and compatible desktops: `sudo apt install ./planmeter_1.5.1_amd64.deb`, then launch PlanMeter from the applications menu or `planmeter`. In Settings, **Start PlanMeter when I sign in** writes/removes a per-user XDG autostart entry; it is off by default.
+- Both installers retain provider credentials and user settings on uninstall. Installer-managed files are removed; user-local staged versions remain with the user data. Automatic startup is not enabled by the package installation. For Debian, turn off startup in Settings before uninstalling to remove the user-owned entry (system package removal must not edit every user's home).
+- The portable Windows EXE and Linux ZIP remain available for the verified built-in updater. Installers are additional CI/release assets. Native CI checks the Windows Setup lifecycle and Debian 12/13 container package install, mock desktop launch and removal; generated artifacts are not a published release until tagged.

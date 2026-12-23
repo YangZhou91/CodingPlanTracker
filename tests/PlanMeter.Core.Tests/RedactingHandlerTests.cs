@@ -93,6 +93,7 @@ public sealed class RedactingHandlerTests
         RedactingHandler.IsSensitiveHeader("x-api-key").Should().BeTrue();
         RedactingHandler.IsSensitiveHeader("Set-Cookie").Should().BeTrue();
         RedactingHandler.IsSensitiveHeader("Proxy-Authorization").Should().BeTrue();
+        RedactingHandler.IsSensitiveHeader("X-UserId").Should().BeTrue();
         RedactingHandler.IsSensitiveHeader("Accept").Should().BeFalse();
         RedactingHandler.IsSensitiveHeader("User-Agent").Should().BeFalse();
     }

@@ -25,6 +25,8 @@ public sealed class BootShortcutManager
     public const string ShortcutFileName = "PlanMeter.lnk";
 
     private readonly string _shortcutPath;
+    private readonly Func<string?> _resolveExecutable;
+    public static string InstalledExecutablePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "PlanMeter", "PlanMeter.exe");
 
     /// <summary>
     /// Production path: <c>Environment.SpecialFolder.Startup</c> +
@@ -34,13 +36,35 @@ public sealed class BootShortcutManager
     public BootShortcutManager() : this(
         Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Startup),
-            ShortcutFileName))
+            ShortcutFileName), ResolveInstalledExecutable)
     {
     }
 
     /// <summary>Test seam — tests pass a temp-dir path (never the real Startup folder).</summary>
-    internal BootShortcutManager(string shortcutPath)
-        => _shortcutPath = shortcutPath ?? throw new ArgumentNullException(nameof(shortcutPath));
+    internal BootShortcutManager(string shortcutPath, Func<string?>? resolveExecutable = null)
+    {
+        _shortcutPath = shortcutPath ?? throw new ArgumentNullException(nameof(shortcutPath));
+        _resolveExecutable = resolveExecutable ?? (() => Environment.ProcessPath);
+    }
+
+    private static string? ResolveInstalledExecutable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\PlanMeter\Installer");
+                if (key?.GetValue("InstallLocation") is string location && Path.IsPathFullyQualified(location))
+                {
+                    var installed = Path.Combine(location, "PlanMeter.exe");
+                    if (File.Exists(installed)) return installed;
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+            { /* Portable fallback; do not modify registry. */ }
+        }
+        return File.Exists(InstalledExecutablePath) ? InstalledExecutablePath : Environment.ProcessPath;
+    }
 
     public string ShortcutPath => _shortcutPath;
 
@@ -54,7 +78,7 @@ public sealed class BootShortcutManager
     /// </summary>
     public void Enable()
     {
-        string? exePath = Environment.ProcessPath
+        string? exePath = _resolveExecutable()
             ?? Path.Combine(
                 AppContext.BaseDirectory,
                 Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "PlanMeter") + ".exe");

@@ -50,15 +50,36 @@ jobs:
           printf '%s\n' "$version" > artifacts/linux-x64/planmeter-version.txt
           (cd artifacts/linux-x64 && zip -q -r ../PlanMeter-linux-x64.zip .)
           echo "PLANMETER_UPDATE_VERSION=$version" >> "$GITHUB_ENV"
+          bash packaging/linux/build-deb.sh "$version" artifacts/linux-x64 "artifacts/planmeter_${version}_amd64.deb"
+          echo "PLANMETER_DEB=artifacts/planmeter_${version}_amd64.deb" >> "$GITHUB_ENV"
       - name: Install real release archive and launch isolated mock
         env:
           PLANMETER_UPDATE_PACKAGE: ${{ github.workspace }}/artifacts/PlanMeter-linux-x64.zip
         run: dotnet test tests/PlanMeter.Core.Tests -c Release --no-build --filter Category=LinuxUpdatePackage
+      - name: Verify Debian 12 and 13 installers (native disposable containers)
+        shell: bash
+        run: |
+          for distro in 12 13; do
+            docker run --rm \
+              --volume "$PWD/artifacts:/packages:ro" \
+              --volume "$PWD/packaging/linux/verify-deb.sh:/verify-deb.sh:ro" \
+              debian:"$distro" bash /verify-deb.sh "/packages/$(basename "$PLANMETER_DEB")"
+          done
       - name: Upload Linux desktop and previews
         uses: actions/upload-artifact@v4
         with:
           name: PlanMeter-linux-x64
-          path: artifacts/
+          path: |
+            artifacts/linux-x64/
+            artifacts/PlanMeter-linux-x64.zip
+            artifacts/previews/
+
+      - name: Upload Debian installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlanMeter-Debian-amd64
+          path: artifacts/planmeter_*_amd64.deb
+          if-no-files-found: error
       - name: Attach Linux package after Windows release exists
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -67,7 +88,7 @@ jobs:
         run: |
           for attempt in $(seq 1 30); do
             if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" artifacts/PlanMeter-linux-x64.zip
+              gh release upload "$GITHUB_REF_NAME" artifacts/PlanMeter-linux-x64.zip "$PLANMETER_DEB"
               exit
             fi
             sleep 30

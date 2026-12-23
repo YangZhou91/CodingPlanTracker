@@ -1,3 +1,4 @@
+using PlanMeter.Core.Boot;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using PlanMeter.Core.Adapters;
@@ -19,6 +20,14 @@ internal sealed class DesktopRuntime : IDisposable
     private readonly ServiceProvider? _services;
     private readonly CancellationTokenSource _stop = new();
     internal bool Mock { get; }
+    private readonly XdgAutostartManager _autostart = new();
+    private bool _mockAutostart;
+    internal bool AutostartEnabled => Mock ? _mockAutostart : _autostart.IsEnabled;
+    internal void SetAutostart(bool enabled)
+    {
+        if (Mock) { _mockAutostart = enabled; return; }
+        if (enabled) _autostart.Enable(); else _autostart.Disable();
+    }
     internal UsageStore Readings { get; } = new();
     internal ProviderRegistry Registry { get; }
     internal IReadOnlyDictionary<ProviderId, ProviderPoller> Pollers { get; }
