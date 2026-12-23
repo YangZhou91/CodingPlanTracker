@@ -557,6 +557,7 @@ public partial class MainWindow : Window
             _settingsWindow.Show();
         }
 
+        if (_settingsWindow.WindowState == WindowState.Minimized) _settingsWindow.WindowState=WindowState.Normal;
         _settingsWindow.Activate();
     }
 
