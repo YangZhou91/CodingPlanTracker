@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Automation;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Headless;
@@ -62,7 +64,14 @@ internal sealed class DesktopApp : Application
         if (!settings.Window.IsVisible || settings.Window.ProviderCount != 5)
             throw new InvalidOperationException("Settings window not rendered.");
         settings.Window.ExerciseStartupForSmoke();
+        await settings.Window.ExerciseSettingsForSmoke();
         if (Program.PreviewDirectory is string settingsDir) Capture(settings.Window,Path.Combine(settingsDir,"settings.png"));
+        foreach(var page in SettingsPresentation.Pages){settings.Window.SelectPageForSmoke(page);await Task.Delay(100);if(Program.PreviewDirectory is string dir)Capture(settings.Window,Path.Combine(dir,$"settings-{page.ToString().ToLowerInvariant()}.png"));}
+        if(Program.PreviewDirectory is string lightDir)
+        {
+            settings.Window.SetThemeForSmoke(true);
+            foreach(var page in SettingsPresentation.Pages){settings.Window.SelectPageForSmoke(page);await Task.Delay(100);Capture(settings.Window,Path.Combine(lightDir,$"settings-light-{page.ToString().ToLowerInvariant()}.png"));}
+        }
         runtime.SetProvider("grok", false);
         window.Rebuild();
         if (window.RowCount != 4) throw new InvalidOperationException("Disable did not remove row.");
@@ -70,7 +79,7 @@ internal sealed class DesktopApp : Application
         window.Rebuild();
         if (window.RowCount != 5) throw new InvalidOperationException("Enable did not restore row.");
         if (!await runtime.RefreshAsync()) throw new InvalidOperationException("Refresh blocked unexpectedly.");
-        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok startup_toggle=ok mock_only=true");
+        Console.WriteLine("PLANMETER_SMOKE_OK widget=5 settings=5 disable_enable=ok refresh=ok update_discovery=ok startup_toggle=ok mock_only=true settings_pages=4");
         settings.Window.Close();
         desktop.Shutdown(0);
     }
@@ -221,9 +230,70 @@ internal sealed class SettingsWindow : Window
 {
     private readonly DesktopRuntime _runtime;
     private readonly CancellationTokenSource _close = new();
-    private readonly StackPanel _root = new(){Spacing=12, Margin=new Thickness(18)};
+    private StackPanel _root=null!;
+    private readonly Dictionary<SettingsPage,StackPanel> _pages=new();
+    private readonly Dictionary<SettingsPage,Button> _nav=new();
+    private readonly Dictionary<string,SolidColorBrush> _palette=new();
+    private readonly TextBlock _title=new(){FontSize=28,FontWeight=FontWeight.Bold};
+    private readonly TextBlock _description=new(){FontSize=14,TextWrapping=TextWrapping.Wrap};
+    private readonly TextBlock _count=new(){FontSize=12,FontWeight=FontWeight.SemiBold};
+    private readonly TextBlock _notice=new(){FontSize=12,TextWrapping=TextWrapping.Wrap};
+    private ScrollViewer _scroll=null!;
+    private SettingsPage _selected;
+    private IBrush B(string key)=>_palette[key];
+    private void Palette()
+    {
+        foreach(var p in SettingsPresentation.Palette(_runtime.Settings.Theme!="light"))
+            if(_palette.TryGetValue(p.Key,out var brush))brush.Color=Color.Parse(p.Value);else _palette[p.Key]=new SolidColorBrush(Color.Parse(p.Value));
+        foreach(var p in _nav){p.Value.Background=B(p.Key==_selected?"AccentTint":"Rail");p.Value.Foreground=B(p.Key==_selected?"AccentText":"Ink");}
+    }
+    private TextBlock Label(string text,int size=13,bool bold=false,bool muted=false)=>new(){Text=text,FontSize=size,Foreground=B(muted?"Muted":"Ink"),FontWeight=bold?FontWeight.SemiBold:FontWeight.Normal,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
+    private Border Card(Control content)=>new(){Child=content,Padding=new Thickness(18),Background=B("Surface"),BorderBrush=B("Border"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10)};
+    private Button Btn(string text,bool primary=false)=>new(){Content=text,Padding=new Thickness(10,6),MinHeight=32,CornerRadius=new CornerRadius(6),Background=B(primary?"Accent":"Surface"),Foreground=B(primary?"White":"Ink"),BorderBrush=B("Border"),BorderThickness=new Thickness(1)};
+    private ToggleSwitch Switch(bool enabled,string label){var t=new ToggleSwitch{IsChecked=enabled,OnContent="",OffContent="",HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};AutomationProperties.SetName(t,label);return t;}
+    private static void At(Grid g,Control c,int column){Grid.SetColumn(c,column);g.Children.Add(c);}
+    private static Grid Table()=>new(){ColumnDefinitions=new ColumnDefinitions("3*,2*,72,138")};
+    private void Count()=>_count.Text=$"{_runtime.Registry.Enabled.Count()} of {_runtime.Registry.All.Count()} enabled";
+    internal void SetThemeForSmoke(bool light){if(!_runtime.Mock)throw new InvalidOperationException("Mock-only.");_testTheme!.SelectedIndex=light?0:1;}
+    internal void SelectPageForSmoke(SettingsPage page)
+    {
+        _nav[page].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if(_selected!=page||_pages.Count(x=>x.Value.IsVisible)!=1||!_pages[page].IsVisible)
+            throw new InvalidOperationException("Settings page navigation failed.");
+    }
+    private ComboBox? _testInterval,_testTheme;
+    private ToggleSwitch? _testProxy;
+    private TextBox? _testAddress;
+    private Func<Task>? _testKey;
+    internal async Task ExerciseSettingsForSmoke()
+    {
+        if(!_runtime.Mock)throw new InvalidOperationException("Mock-only test.");
+        SelectPageForSmoke(SettingsPage.General);
+        var originalInterval=_testInterval!.SelectedIndex;var originalSeconds=_runtime.Interval.Current.TotalSeconds;
+        _testInterval.SelectedIndex=originalInterval==0?1:0;
+        if(_runtime.Interval.Current.TotalSeconds==originalSeconds)throw new InvalidOperationException("Interval did not update.");
+        _testInterval.SelectedIndex=originalInterval;
+        var originalTheme=_testTheme!.SelectedIndex;
+        _testTheme.SelectedIndex=1-originalTheme;
+        if(_runtime.Settings.Theme!=(_testTheme.SelectedIndex==0?"light":"dark"))throw new InvalidOperationException("Theme did not update.");
+        _testTheme.SelectedIndex=originalTheme;
+        SelectPageForSmoke(SettingsPage.Network);
+        var originalProxy=_runtime.Proxy.Enabled;
+        _testProxy!.IsChecked=!originalProxy;_testProxy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if(_runtime.Proxy.Enabled==originalProxy)throw new InvalidOperationException("Proxy did not update.");
+        _testProxy.IsChecked=originalProxy;_testProxy.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+        if(_runtime.Proxy.Enabled!=originalProxy)throw new InvalidOperationException("Proxy did not restore.");
+        if(_testKey is null)throw new InvalidOperationException("Key editor unavailable.");
+        await _testKey();SelectPageForSmoke(SettingsPage.Providers);
+    }
+    private void SelectPage(SettingsPage page)
+    {
+        _selected=page;foreach(var p in _pages)p.Value.IsVisible=p.Key==page;
+        _title.Text=page.ToString();_description.Text=SettingsPresentation.Description(page);
+        _count.IsVisible=page==SettingsPage.Providers;Count();_scroll.Offset=new Vector(0,0);Palette();
+    }
     internal int ProviderCount { get; private set; }
-    private CheckBox? _startupToggle;
+    private ToggleSwitch? _startupToggle;
     private TextBlock? _startupFeedback;
     internal void ExerciseStartupForSmoke()
     {
@@ -239,28 +309,36 @@ internal sealed class SettingsWindow : Window
 
     internal SettingsWindow(DesktopRuntime runtime, WidgetWindow widget)
     {
-        _runtime = runtime;
-        Title = "PlanMeter settings";
-        Width=530; Height=640; MinWidth=440; MinHeight=380;
-        Content = new ScrollViewer { Content = _root };
-        Closing += (_, _) => _close.Cancel();
-        _root.Children.Add(new TextBlock {Text="Settings", FontSize=20, FontWeight=FontWeight.Bold});
-        _root.Children.Add(new TextBlock {Text=runtime.Mock ? "MOCK — settings are not persisted" : "Private credentials are stored in Linux Secret Service, not config.json.", TextWrapping=TextWrapping.Wrap, Opacity=.8});
-        AddUpdates(widget);
-        AddStartup();
-        foreach(var adapter in runtime.Registry.All) AddProvider(adapter);
-        AddGeneral();
+        _runtime=runtime;Palette();Title="PlanMeter Settings";Width=1050;Height=690;MinWidth=680;MinHeight=420;
+        Resources["SystemAccentColor"]=Color.Parse(SettingsPresentation.Palette(_runtime.Settings.Theme!="light")["Accent"]);Background=B("Surface");WindowStartupLocation=WindowStartupLocation.CenterOwner;Closing+=(_,_)=>_close.Cancel();
+        var columns=new Grid{ColumnDefinitions=new ColumnDefinitions("205,*")};
+        var rail=new DockPanel{Margin=new Thickness(14,18)};
+        var footer=new StackPanel{Spacing=5};footer.Children.Add(Label("PlanMeter",14,true));footer.Children.Add(Label($"Version {DesktopUpdates.Current.ToString(3)}",12,muted:true));DockPanel.SetDock(footer,Dock.Bottom);rail.Children.Add(footer);
+        var nav=new StackPanel{Spacing=7};nav.Children.Add(Label("SETTINGS",11,true,true));
+        foreach(var page in SettingsPresentation.Pages){var button=Btn($"{SettingsPresentation.Glyph(page)}    {page}");button.HorizontalAlignment=HorizontalAlignment.Stretch;button.HorizontalContentAlignment=HorizontalAlignment.Left;button.MinHeight=43;button.BorderThickness=new Thickness(0);button.Click+=(_,_)=>SelectPage(page);_nav.Add(page,button);nav.Children.Add(button);}
+        rail.Children.Add(nav);columns.Children.Add(new Border{Child=rail,Background=B("Rail"),BorderBrush=B("Border"),BorderThickness=new Thickness(0,0,1,0)});
+        var body=new DockPanel{Margin=new Thickness(24,18,24,14)};_notice.Foreground=B("Muted");DockPanel.SetDock(_notice,Dock.Bottom);body.Children.Add(_notice);
+        var content=new StackPanel{Spacing=14,MinWidth=590};var header=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};var titles=new StackPanel{Spacing=6};
+        _title.Foreground=B("Ink");_description.Foreground=B("Muted");_count.Foreground=B("AccentText");titles.Children.Add(_title);titles.Children.Add(_description);header.Children.Add(titles);At(header,_count,1);content.Children.Add(header);
+        _scroll=new ScrollViewer{Content=content,HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};body.Children.Add(_scroll);At(columns,body,1);Content=columns;
+        foreach(var page in SettingsPresentation.Pages){var panel=new StackPanel{Spacing=10};_pages.Add(page,panel);content.Children.Add(panel);}
+        _root=_pages[SettingsPage.Providers];var table=Table();
+        foreach(var entry in new[]{"PROVIDER","AUTHORIZATION","SHOW","MANAGE"}.Select((name,i)=>(name,i)))At(table,Label(entry.name,11,true,true),entry.i);
+        _root.Children.Add(new Border{Child=table,Padding=new Thickness(14,10),Background=B("Panel"),CornerRadius=new CornerRadius(9)});
+        foreach(var adapter in runtime.Registry.All)AddProvider(adapter);
+        _root.Children.Add(Label("More actions (…) include clearing a saved key. Credentials are stored securely.",12,muted:true));
+        _root.Children.Add(Label(runtime.Mock?"MOCK — settings are not persisted":"Provider visibility changes take effect immediately.",12,muted:true));
+        _root=_pages[SettingsPage.General];AddGeneral();AddStartup();_root=_pages[SettingsPage.Updates];AddUpdates(widget);SelectPage(SettingsPage.Providers);
     }
 
     private void AddStartup()
     {
-        _startupToggle=new CheckBox {Content="Start PlanMeter when I sign in"};
+        _startupToggle=Switch(false,"Start PlanMeter when I sign in");
         _startupFeedback=new TextBlock {TextWrapping=TextWrapping.Wrap,FontSize=11,Opacity=.8};
         try { _startupToggle.IsChecked=_runtime.AutostartEnabled; }
         catch { _startupToggle.IsEnabled=false; _startupFeedback.Text="Unable to read startup settings."; }
         _startupToggle.Click += (_,_) => ApplyStartup();
-        _root.Children.Add(_startupToggle);
-        _root.Children.Add(_startupFeedback);
+        var group=new StackPanel{Spacing=10};group.Children.Add(Label("Startup",16,true));var row=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};row.Children.Add(Label("Start with Linux — launch PlanMeter when you sign in."));At(row,_startupToggle,1);group.Children.Add(row);group.Children.Add(_startupFeedback);_root.Children.Insert(1,Card(group));
     }
     private void ApplyStartup()
     {
@@ -281,10 +359,10 @@ internal sealed class SettingsWindow : Window
 
     private void AddUpdates(WidgetWindow widget)
     {
-        _root.Children.Add(new TextBlock { Text=$"Version {DesktopUpdates.Current.ToString(3)}", FontWeight=FontWeight.SemiBold });
+        var group=new StackPanel{Spacing=12};group.Children.Add(Label("Current version",12,muted:true));group.Children.Add(Label($"Version {DesktopUpdates.Current.ToString(3)}",28,true));
         var row = new StackPanel { Orientation=Orientation.Horizontal, Spacing=6 };
-        var check = new Button { Content="Check for updates" };
-        var install = new Button { Content="Install and restart", IsEnabled=widget.Available is not null && !_runtime.Mock };
+        var check=Btn("Check for updates",true);
+        var install=Btn("Install and restart");install.IsEnabled=widget.Available is not null && !_runtime.Mock;
         var status = new TextBlock { Text=widget.Available is { } a ? $"Version {a.Version} available" : "Check GitHub Releases", TextWrapping=TextWrapping.Wrap };
         ReleaseUpdate? available=widget.Available;
         check.IsEnabled=DesktopUpdates.Supported;
@@ -308,83 +386,92 @@ internal sealed class SettingsWindow : Window
             catch { status.Text="Update failed. Existing version remains installed."; check.IsEnabled=true; install.IsEnabled=true; }
         };
         row.Children.Add(check); row.Children.Add(install);
-        _root.Children.Add(row); _root.Children.Add(status);
+        var releases=Btn("GitHub Releases ↗");releases.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("https://github.com/YangZhou91/CodingPlanTracker/releases"){UseShellExecute=true});}catch{status.Text="Could not open GitHub Releases.";}};row.Children.Add(releases);
+        group.Children.Add(row);group.Children.Add(status);_root.Children.Add(Card(group));
+        var behavior=new StackPanel{Spacing=8};behavior.Children.Add(Label("Update behavior",16,true));behavior.Children.Add(Label("Stable releases",13,true));behavior.Children.Add(Label("A new version can be downloaded, checked and installed when you choose. Your settings and authorization stay intact.",12,muted:true));_root.Children.Add(Card(behavior));
     }
 
     private void AddProvider(IProviderAdapter adapter)
     {
         ProviderCount++;
-        var card = new StackPanel {Spacing=7, Margin=new Thickness(3,3,3,8)};
-        var enable = new CheckBox{Content=adapter.DisplayName, IsChecked=_runtime.Registry.IsEnabled(adapter.Id)};
-        var feedback = new TextBlock {TextWrapping=TextWrapping.Wrap, FontSize=11};
-        enable.Click += (_,_) =>
-        {
-            try { _runtime.SetProvider(adapter.Id, enable.IsChecked==true); feedback.Text="Updated"; }
-            catch { enable.IsChecked=_runtime.Registry.IsEnabled(adapter.Id);feedback.Text="Unable to save settings."; }
-        };
-        card.Children.Add(enable);
+        var card=new StackPanel{Spacing=6};var row=Table();var identity=new StackPanel{Orientation=Orientation.Horizontal,Spacing=10,VerticalAlignment=VerticalAlignment.Center};
+        var initial=Label(adapter.DisplayName[..1].ToUpperInvariant(),17,true);initial.HorizontalAlignment=HorizontalAlignment.Center;initial.Foreground=B("AccentText");
+        identity.Children.Add(new Border{Width=36,Height=36,CornerRadius=new CornerRadius(9),Background=B("AccentTint"),Child=initial});
+        var titles=new StackPanel{Spacing=3};titles.Children.Add(Label(adapter.DisplayName,14,true));titles.Children.Add(Label(adapter.SupportsOAuthLogin?"Device authorization":adapter.RequiresManualKey?"API key":"Local CLI",12,muted:true));identity.Children.Add(titles);row.Children.Add(identity);
+        var status=Label("",12,true);var badge=new Border{Child=status,Padding=new Thickness(9,5),CornerRadius=new CornerRadius(12),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Left};At(row,badge,1);
+        void RefreshStatus(){bool saved=false;string label;try{if(adapter.SupportsOAuthLogin){saved=_runtime.GrokManager?.HasStoredToken==true;label=saved?"Logged in":"Not logged in";}else if(adapter.RequiresManualKey){saved=_runtime.Secrets[adapter.Id].Exists();label=saved?"Key saved":"No key";}else{saved=true;label="Local session";}}catch{label="Unavailable";}status.Text=label;status.Foreground=B(saved?"AccentText":"Muted");badge.Background=B(saved?"AccentTint":"Panel");}
+        RefreshStatus();
+        var enable=Switch(_runtime.Registry.IsEnabled(adapter.Id),$"Show {adapter.DisplayName}");
+        var feedback=Label("",12,muted:true);feedback.IsVisible=false;
+        void Message(string text){feedback.Text=text;feedback.IsVisible=text.Length>0;}
+        enable.Click+=(_,_)=>{try{_runtime.SetProvider(adapter.Id,enable.IsChecked==true);Message("");}catch{enable.IsChecked=_runtime.Registry.IsEnabled(adapter.Id);Message("Unable to save settings.");}Count();};
+        At(row,enable,2);card.Children.Add(row);
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,Spacing=5,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};At(row,actions,3);
         if(adapter.RequiresManualKey)
         {
-            var key = new TextBox {Watermark="Enter provider key", PasswordChar='●'};
-            var row = new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};
-            var save = new Button{Content="Test & save"};
-            var clear = new Button{Content="Clear"};
-            save.Click += async (_,_) =>
-            {
-                save.IsEnabled = false;
-                try{feedback.Text=await _runtime.SaveKeyAsync(adapter,key.Text??"");key.Text="";}
-                catch{feedback.Text="Key not saved: provider or keyring unavailable.";key.Text="";}
-                finally{save.IsEnabled=true;}
+            var edit=Btn("Edit key");var more=Btn("…");more.Padding=new Thickness(8,5);AutomationProperties.SetName(more,$"More actions for {adapter.DisplayName}");actions.Children.Add(edit);actions.Children.Add(more);
+            var editor=new StackPanel{Spacing=7,IsVisible=false};var key=new TextBox{Watermark="Enter provider key",PasswordChar='●'};var er=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};
+            var save=Btn("Test & save",true);var cancel=Btn("Cancel");er.Children.Add(save);er.Children.Add(cancel);editor.Children.Add(key);editor.Children.Add(er);
+            var confirmation=new StackPanel{Spacing=6,IsVisible=false};confirmation.Children.Add(Label($"Clear saved key for {adapter.DisplayName}?",13,true));var cr=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};var clear=Btn("Clear saved key");var no=Btn("Cancel");cr.Children.Add(clear);cr.Children.Add(no);confirmation.Children.Add(cr);
+            edit.Click+=(_,_)=>{key.Text="";editor.IsVisible=true;confirmation.IsVisible=false;Message("");key.Focus();};
+            var menu=new ContextMenu();var choice=new MenuItem{Header="Clear saved key"};choice.Click+=(_,_)=>{key.Text="";editor.IsVisible=false;confirmation.IsVisible=true;};menu.Items.Add(choice);more.ContextMenu=menu;more.Click+=(_,_)=>menu.Open(more);
+            cancel.Click+=(_,_)=>{key.Text="";editor.IsVisible=false;Message("");};no.Click+=(_,_)=>confirmation.IsVisible=false;
+            save.Click+=async (_,_)=>{save.IsEnabled=cancel.IsEnabled=edit.IsEnabled=more.IsEnabled=false;try{Message(await _runtime.SaveKeyAsync(adapter,key.Text??""));RefreshStatus();if(feedback.Text!.StartsWith("Key verified")||feedback.Text=="Mock key verified in memory.")editor.IsVisible=false;}catch{Message("Key not saved: provider or keyring unavailable.");}finally{key.Text="";save.IsEnabled=cancel.IsEnabled=edit.IsEnabled=more.IsEnabled=true;}};
+            clear.Click+=async (_,_)=>{clear.IsEnabled=no.IsEnabled=edit.IsEnabled=more.IsEnabled=false;try{await _runtime.ClearKeyAsync(adapter.Id);Message("Cleared");confirmation.IsVisible=false;}catch{Message("Clear not confirmed.");}finally{RefreshStatus();clear.IsEnabled=no.IsEnabled=edit.IsEnabled=more.IsEnabled=true;}};
+            card.Children.Add(editor);card.Children.Add(confirmation);
+            if(_runtime.Mock&&_testKey is null)_testKey=async ()=>{
+                SelectPageForSmoke(SettingsPage.Providers);edit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                if(!editor.IsVisible||!string.IsNullOrEmpty(key.Text)||key.PasswordChar!='●')throw new InvalidOperationException("Key editor is not blank and masked.");
+                key.Text="synthetic-fixture-key";SelectPageForSmoke(SettingsPage.General);SelectPageForSmoke(SettingsPage.Providers);
+                if(!editor.IsVisible||key.Text!="synthetic-fixture-key")throw new InvalidOperationException("Navigation discarded key editor state.");
+                cancel.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                if(editor.IsVisible||!string.IsNullOrEmpty(key.Text))throw new InvalidOperationException("Cancel did not clear key input.");
+                edit.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));key.Text="synthetic-fixture-key";
+                save.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                for(int i=0;i<100&&!save.IsEnabled;i++)await Task.Delay(20);
+                if(editor.IsVisible||!_runtime.Secrets[adapter.Id].Exists()||status.Text!="Key saved")throw new InvalidOperationException("Mock test/save did not update authorization.");
+                choice.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(MenuItem.ClickEvent));
+                if(!confirmation.IsVisible||!_runtime.Secrets[adapter.Id].Exists())throw new InvalidOperationException("Clear confirmation missing.");
+                clear.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                for(int i=0;i<100&&!clear.IsEnabled;i++)await Task.Delay(20);
+                if(confirmation.IsVisible||_runtime.Secrets[adapter.Id].Exists()||status.Text!="No key")throw new InvalidOperationException("Mock clear did not update authorization.");
             };
-            clear.Click += async (_,_) => { try{await _runtime.ClearKeyAsync(adapter.Id);feedback.Text="Cleared";}catch{feedback.Text="Clear not confirmed."; } };
-            row.Children.Add(save);row.Children.Add(clear);card.Children.Add(key);card.Children.Add(row);
         }
         else if(adapter.SupportsOAuthLogin)
         {
-            var row=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};
-            var login = new Button{Content="Device login"};var logout=new Button{Content="Logout"};
-            login.Click += async (_,_) =>
-            {
-                login.IsEnabled=false;
-                try
-                {
-                    feedback.Text=await _runtime.SignInGrokAsync(start => Dispatcher.UIThread.Post(() =>
-                    {
-                        feedback.Text=$"Open {start.VerificationUri}\nCode: {start.UserCode}";
-                        if (Uri.TryCreate(start.VerificationUri,UriKind.Absolute,out var uri) && GrokOAuthFlow.IsTrustedVerificationUri(uri))
-                        {
-                            try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});}catch{}
-                        }
-                    }),_close.Token);
-                }
-                catch(OperationCanceledException){feedback.Text="Login cancelled";}
-                catch{feedback.Text="Login failed.";}
-                finally{login.IsEnabled=true;}
-            };
-            logout.Click += async (_,_) => {try{await _runtime.LogoutGrokAsync();feedback.Text="Logged out";}catch{feedback.Text="Logout not confirmed."; }};
-            row.Children.Add(login);row.Children.Add(logout);card.Children.Add(row);
+            var login=Btn("Log in");var logout=Btn("Log out");var cancel=Btn("Cancel");cancel.IsVisible=false;actions.Children.Add(login);actions.Children.Add(logout);actions.Children.Add(cancel);
+            void SyncAuth(){RefreshStatus();login.IsVisible=status.Text!="Logged in";logout.IsVisible=!login.IsVisible;}SyncAuth();CancellationTokenSource? flow=null;
+            login.Click+=async (_,_)=>{login.IsVisible=false;cancel.IsVisible=true;flow=CancellationTokenSource.CreateLinkedTokenSource(_close.Token);var token=flow.Token;
+                try{Message(await _runtime.SignInGrokAsync(start=>Dispatcher.UIThread.Post(()=>{if(token.IsCancellationRequested)return;Message($"Open {start.VerificationUri}\nCode: {start.UserCode}");if(Uri.TryCreate(start.VerificationUri,UriKind.Absolute,out var uri)&&GrokOAuthFlow.IsTrustedVerificationUri(uri))try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});}catch{} }),token));}catch(OperationCanceledException){Message("Login cancelled");}catch{Message("Login failed.");}finally{flow.Dispose();flow=null;cancel.IsVisible=false;SyncAuth();}};
+            cancel.Click+=(_,_)=>flow?.Cancel();logout.Click+=async (_,_)=>{logout.IsEnabled=false;try{await _runtime.LogoutGrokAsync();Message("Logged out");}catch{Message("Logout not confirmed.");}finally{logout.IsEnabled=true;SyncAuth();}};
         }
-        else card.Children.Add(new TextBlock {Text="Uses the local Codex CLI session (read-only).", FontSize=11,TextWrapping=TextWrapping.Wrap});
-        card.Children.Add(feedback);
-        _root.Children.Add(new Border{BorderBrush=Brushes.Gray,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(6),Padding=new Thickness(9),Child=card});
+        else actions.Children.Add(Label("Automatic",12,muted:true));
+        card.Children.Add(feedback);_root.Children.Add(new Border{Child=card,Padding=new Thickness(14,9),BorderBrush=B("Border"),BorderThickness=new Thickness(0,0,0,1)});
     }
 
     private void AddGeneral()
     {
-        var proxy = new CheckBox{Content="Use HTTP proxy (Grok/Codex/OpenCode)",IsChecked=_runtime.Proxy.Enabled};
-        var addr = new TextBox{Text=_runtime.Proxy.Address,Watermark="host:port"};
-        var interval = new TextBox{Text=((int)_runtime.Interval.Current.TotalSeconds).ToString(),Watermark="seconds (minimum 300)"};
-        var theme = new ComboBox{ItemsSource=new[]{"dark","light"},SelectedItem=_runtime.Settings.Theme=="light"?"light":"dark"};
-        var save = new Button{Content="Save general settings"};
-        var status = new TextBlock{TextWrapping=TextWrapping.Wrap};
-        save.Click += (_,_) =>
+        var general=_pages[SettingsPage.General];var network=_pages[SettingsPage.Network];
+        int current=(int)_runtime.Interval.Current.TotalSeconds;int[] options=new[]{300,600,900,1800,3600,current}.Distinct().Order().ToArray();
+        var interval=new ComboBox{ItemsSource=options.Select(i=>i%60==0?$"{i/60} min":$"{i} sec").Append("Custom…").ToArray(),SelectedIndex=Array.IndexOf(options,current),Width=118};
+        var custom=new TextBox{Watermark="300–86400 sec",Width=135,IsVisible=false};var customApply=Btn("Apply");customApply.IsVisible=false;
+        var cadence=new StackPanel{Orientation=Orientation.Horizontal,Spacing=6};cadence.Children.Add(custom);cadence.Children.Add(customApply);cadence.Children.Add(interval);
+        var theme=new ComboBox{ItemsSource=new[]{"Light","Dark"},SelectedIndex=_runtime.Settings.Theme=="light"?0:1,Width=118};
+        var proxy=Switch(_runtime.Proxy.Enabled,"Use HTTP proxy");var addr=new TextBox{Text=_runtime.Proxy.Address,Watermark="host:port",Width=210,IsEnabled=_runtime.Proxy.Enabled};var routing=Label("",13,true);bool syncing=false;
+        void Sync(){syncing=true;var live=(int)_runtime.Interval.Current.TotalSeconds;int index=Array.IndexOf(options,live);interval.SelectedIndex=index<0?options.Length:index;custom.IsVisible=customApply.IsVisible=index<0;custom.Text=live.ToString();theme.SelectedIndex=_runtime.Settings.Theme=="light"?0:1;proxy.IsChecked=_runtime.Proxy.Enabled;addr.Text=_runtime.Proxy.Address;addr.IsEnabled=_runtime.Proxy.Enabled;routing.Text=_runtime.Proxy.Enabled?"Through HTTP proxy":"Direct (proxy disabled)";syncing=false;}
+        void Save(int? seconds=null,bool? enabled=null,string? address=null,string? variant=null)
         {
-            if (!int.TryParse(interval.Text,out int seconds)){status.Text="Enter seconds (minimum 300).";return;}
-            try{var variant=(string?)theme.SelectedItem??"dark";_runtime.SetGeneral(seconds,proxy.IsChecked==true,addr.Text??"",variant);
-                Application.Current!.RequestedThemeVariant=variant=="light"?ThemeVariant.Light:ThemeVariant.Dark;status.Text="Settings saved.";}
-            catch(Exception ex) when(ex is ArgumentException or IOException or UnauthorizedAccessException){status.Text="Invalid settings or write failed.";}
-        };
-        _root.Children.Add(new TextBlock{Text="General",FontSize=16,FontWeight=FontWeight.SemiBold});
-        _root.Children.Add(proxy);_root.Children.Add(addr);_root.Children.Add(new TextBlock{Text="Poll interval (seconds)"});_root.Children.Add(interval);_root.Children.Add(theme);_root.Children.Add(save);_root.Children.Add(status);
+            if(syncing)return;try{_runtime.SetGeneral(seconds??(int)_runtime.Interval.Current.TotalSeconds,enabled??_runtime.Proxy.Enabled,address??_runtime.Proxy.Address,variant??_runtime.Settings.Theme??"dark");Application.Current!.RequestedThemeVariant=_runtime.Settings.Theme=="light"?ThemeVariant.Light:ThemeVariant.Dark;Palette();_notice.Text="Preferences saved.";}catch{_notice.Text="Invalid setting or write failed; previous value retained.";}Sync();
+        }
+        _testInterval=interval;_testTheme=theme;_testProxy=proxy;_testAddress=addr;
+        interval.SelectionChanged+=(_,_)=>{if(syncing||interval.SelectedIndex<0)return;if(interval.SelectedIndex==options.Length){custom.IsVisible=customApply.IsVisible=true;custom.Focus();}else Save(seconds:options[interval.SelectedIndex]);};
+        customApply.Click+=(_,_)=>{if(int.TryParse(custom.Text,out var seconds))Save(seconds:seconds);else _notice.Text="Enter seconds between 300 and 86400.";};
+        theme.SelectionChanged+=(_,_)=>{if(theme.SelectedIndex>=0&&!syncing)Save(variant:theme.SelectedIndex==0?"light":"dark");};
+        proxy.Click+=(_,_)=>Save(enabled:proxy.IsChecked==true);addr.LostFocus+=(_,_)=>{if(!syncing&&addr.Text!=_runtime.Proxy.Address)Save(address:addr.Text??"");};addr.KeyDown+=(_,e)=>{if(e.Key==Avalonia.Input.Key.Enter&&addr.Text!=_runtime.Proxy.Address)Save(address:addr.Text??"");};
+        Control SettingCard(string section,string title,string description,Control control){var box=new StackPanel{Spacing=12};box.Children.Add(Label(section,16,true));var row=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};var left=new StackPanel{Spacing=5};left.Children.Add(Label(title,13,true));left.Children.Add(Label(description,12,muted:true));row.Children.Add(left);At(row,control,1);box.Children.Add(row);return Card(box);}
+        general.Children.Add(SettingCard("Polling","Polling interval","Changes take effect on the next scheduled poll.",cadence));general.Children.Add(SettingCard("Appearance","Theme","Applies immediately. Saved for the next launch.",theme));
+        var prox=new StackPanel{Spacing=12};prox.Children.Add(Label("HTTP proxy",16,true));var pr=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};var text=new StackPanel{Spacing=5};text.Children.Add(Label("Use HTTP proxy",13,true));text.Children.Add(Label("Route selected providers through your local proxy.",12,muted:true));pr.Children.Add(text);At(pr,proxy,1);prox.Children.Add(pr);
+        var ar=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};ar.Children.Add(Label("Proxy address",13,true));At(ar,addr,1);prox.Children.Add(ar);network.Children.Add(Card(prox));
+        var info=new StackPanel{Spacing=9};info.Children.Add(Label("Routing overview",16,true));info.Children.Add(routing);info.Children.Add(Label("Codex, Grok, OpenCode GO",12,muted:true));info.Children.Add(Label("Always direct",13,true));info.Children.Add(Label("Z.ai, MiniMax",12,muted:true));network.Children.Add(Card(info));network.Children.Add(Label("Default address for Clash: 127.0.0.1:7897.",12,muted:true));Sync();
     }
 }
