@@ -233,6 +233,7 @@ internal sealed class SettingsWindow : Window
     private StackPanel _root=null!;
     private readonly Dictionary<SettingsPage,StackPanel> _pages=new();
     private readonly Dictionary<SettingsPage,Button> _nav=new();
+    private readonly Dictionary<SettingsPage,Border> _navMarkers=new();
     private readonly Dictionary<string,SolidColorBrush> _palette=new();
     private readonly TextBlock _title=new(){FontSize=28,FontWeight=FontWeight.Bold};
     private readonly TextBlock _description=new(){FontSize=14,TextWrapping=TextWrapping.Wrap};
@@ -245,7 +246,7 @@ internal sealed class SettingsWindow : Window
     {
         foreach(var p in SettingsPresentation.Palette(_runtime.Settings.Theme!="light"))
             if(_palette.TryGetValue(p.Key,out var brush))brush.Color=Color.Parse(p.Value);else _palette[p.Key]=new SolidColorBrush(Color.Parse(p.Value));
-        foreach(var p in _nav){p.Value.Background=B(p.Key==_selected?"AccentTint":"Rail");p.Value.Foreground=B(p.Key==_selected?"AccentText":"Ink");}
+        foreach(var p in _nav){bool selected=p.Key==_selected;p.Value.Background=B(selected?"AccentTint":"Rail");p.Value.Foreground=B(selected?"AccentText":"Ink");p.Value.FontWeight=selected?FontWeight.SemiBold:FontWeight.Normal;_navMarkers[p.Key].IsVisible=selected;}
     }
     private TextBlock Label(string text,int size=13,bool bold=false,bool muted=false)=>new(){Text=text,FontSize=size,Foreground=B(muted?"Muted":"Ink"),FontWeight=bold?FontWeight.SemiBold:FontWeight.Normal,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
     private Border Card(Control content)=>new(){Child=content,Padding=new Thickness(18),Background=B("Surface"),BorderBrush=B("Border"),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10)};
@@ -313,9 +314,27 @@ internal sealed class SettingsWindow : Window
         Resources["SystemAccentColor"]=Color.Parse(SettingsPresentation.Palette(_runtime.Settings.Theme!="light")["Accent"]);Background=B("Surface");WindowStartupLocation=WindowStartupLocation.CenterOwner;Closing+=(_,_)=>_close.Cancel();
         var columns=new Grid{ColumnDefinitions=new ColumnDefinitions("205,*")};
         var rail=new DockPanel{Margin=new Thickness(14,18)};
-        var footer=new StackPanel{Spacing=5};footer.Children.Add(Label("PlanMeter",14,true));footer.Children.Add(Label($"Version {DesktopUpdates.Current.ToString(3)}",12,muted:true));DockPanel.SetDock(footer,Dock.Bottom);rail.Children.Add(footer);
+        var footer=new StackPanel{Spacing=5,Margin=new Thickness(10,0)};
+        footer.Children.Add(Label($"Version {DesktopUpdates.Current.ToString(3)}",12,muted:true));
+        DockPanel.SetDock(footer,Dock.Bottom);rail.Children.Add(footer);
+        var brand=new Grid{ColumnDefinitions=new ColumnDefinitions("Auto,*"),Margin=new Thickness(6,4,0,22),MinHeight=42};
+        var bars=new StackPanel{Orientation=Orientation.Horizontal,Spacing=4,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Height=22};
+        foreach(var h in new[]{10d,16d,22d})bars.Children.Add(new Border{Width=4,Height=h,Background=Brushes.White,CornerRadius=new CornerRadius(1),VerticalAlignment=VerticalAlignment.Bottom});
+        brand.Children.Add(new Border{Width=34,Height=34,Background=B("Accent"),CornerRadius=new CornerRadius(9),Child=bars,VerticalAlignment=VerticalAlignment.Center});
+        var brandLabels=new StackPanel{Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Center,Spacing=2};
+        brandLabels.Children.Add(Label("PlanMeter",18,true));brandLabels.Children.Add(Label("Settings",12,muted:true));At(brand,brandLabels,1);
+        DockPanel.SetDock(brand,Dock.Top);rail.Children.Add(brand);
         var nav=new StackPanel{Spacing=7};nav.Children.Add(Label("SETTINGS",11,true,true));
-        foreach(var page in SettingsPresentation.Pages){var button=Btn($"{SettingsPresentation.Glyph(page)}    {page}");button.HorizontalAlignment=HorizontalAlignment.Stretch;button.HorizontalContentAlignment=HorizontalAlignment.Left;button.MinHeight=43;button.BorderThickness=new Thickness(0);button.Click+=(_,_)=>SelectPage(page);_nav.Add(page,button);nav.Children.Add(button);}
+        foreach(var page in SettingsPresentation.Pages)
+        {
+            var button=Btn($"{SettingsPresentation.Glyph(page)}    {page}");
+            button.HorizontalAlignment=HorizontalAlignment.Stretch;button.HorizontalContentAlignment=HorizontalAlignment.Left;
+            button.MinHeight=43;button.BorderThickness=new Thickness(0);button.Padding=new Thickness(14,6);button.Click+=(_,_)=>SelectPage(page);
+            AutomationProperties.SetName(button,page.ToString());
+            var marker=new Border{Width=4,Height=25,CornerRadius=new CornerRadius(2),Background=B("Accent"),HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,IsVisible=false};
+            var navRow=new Grid();navRow.Children.Add(button);navRow.Children.Add(marker);
+            _nav.Add(page,button);_navMarkers.Add(page,marker);nav.Children.Add(navRow);
+        }
         rail.Children.Add(nav);columns.Children.Add(new Border{Child=rail,Background=B("Rail"),BorderBrush=B("Border"),BorderThickness=new Thickness(0,0,1,0)});
         var body=new DockPanel{Margin=new Thickness(24,18,24,14)};_notice.Foreground=B("Muted");DockPanel.SetDock(_notice,Dock.Bottom);body.Children.Add(_notice);
         var content=new StackPanel{Spacing=14,MinWidth=590};var header=new Grid{ColumnDefinitions=new ColumnDefinitions("*,Auto")};var titles=new StackPanel{Spacing=6};
