@@ -18,12 +18,12 @@ internal sealed class DesktopUpdates : IDisposable
         }
     }
     internal static bool Supported => RuntimeInformation.ProcessArchitecture == Architecture.X64;
-    internal async Task<ReleaseUpdate?> CheckAsync(CancellationToken ct)
+    internal async Task<ReleaseCheckResult> CheckAsync(CancellationToken ct)
     {
-        if (!Supported) return null;
+        if (!Supported) return new(null, "", null);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        return await new ReleaseUpdater(_client).CheckAsync(Current, timeout.Token);
+        return await new ReleaseUpdater(_client).CheckReleaseAsync(Current, timeout.Token);
     }
 
     internal async Task<InstalledUpdate> StageAsync(ReleaseUpdate release, CancellationToken ct)

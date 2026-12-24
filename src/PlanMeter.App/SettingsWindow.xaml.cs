@@ -255,19 +255,31 @@ public partial class SettingsWindow : Window
     {
         if(_installingUpdate)return;
         InstallUpdateButton.IsEnabled=WindowsUpdates.Available is not null;
-        UpdateStatusText.Text=WindowsUpdates.Available is { } release ? $"Version {release.Version} available" : "Check GitHub Releases";
+        UpdateStatusText.Text=WindowsUpdates.Available is { } release ? $"Version {release.Version} available" :
+            WindowsUpdates.LatestCheck is not null ? "No newer stable release." : "Check GitHub Releases";
+        ReleaseNotesTitle.Text=WindowsUpdates.LatestCheck?.NotesTitle ?? "Release notes";
+        ReleaseNotesText.Text=WindowsUpdates.LatestCheck?.NotesText ?? "Check for updates to load release notes.";
     }
     private async void CheckUpdate_Click(object sender,RoutedEventArgs e)
     {
         CheckUpdateButton.IsEnabled=false;
+        InstallUpdateButton.IsEnabled=false;
         UpdateStatusText.Text="Checking…";
+        ReleaseNotesTitle.Text="Release notes";
+        ReleaseNotesText.Text="Loading release notes…";
         try
         {
             await WindowsUpdates.CheckAsync(_updateCancellation.Token);
             RenderReleaseUpdate();
             if(WindowsUpdates.Available is null)UpdateStatusText.Text="No newer stable release.";
         }
-        catch{UpdateStatusText.Text="Unable to verify latest release. Try later.";}
+        catch
+        {
+            InstallUpdateButton.IsEnabled=false;
+            UpdateStatusText.Text="Unable to verify latest release. Try later.";
+            ReleaseNotesTitle.Text="Release notes";
+            ReleaseNotesText.Text="Unable to load release notes. Try again later.";
+        }
         finally{CheckUpdateButton.IsEnabled=WindowsUpdates.Supported;}
     }
     private async void InstallUpdate_Click(object sender,RoutedEventArgs e)

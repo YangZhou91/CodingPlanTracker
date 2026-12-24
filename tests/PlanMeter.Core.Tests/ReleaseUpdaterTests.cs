@@ -20,10 +20,10 @@ public sealed class ReleaseUpdaterTests : IDisposable
             return Task.FromResult(response(request));
         }
     }
-    private static HttpResponseMessage Metadata(byte[] bytes,string tag="v1.2.3",string url=GoodUrl,bool pre=false,string? digest=null,string asset=ReleaseUpdater.AssetName)
+    private static HttpResponseMessage Metadata(byte[] bytes,string tag="v1.2.3",string url=GoodUrl,bool pre=false,string? digest=null,string asset=ReleaseUpdater.AssetName,object? notes=null)
         => new(HttpStatusCode.OK) { Content=new StringContent(JsonSerializer.Serialize(new
         {
-            draft=false, prerelease=pre, tag_name=tag, assets=new[]{new {
+            draft=false, prerelease=pre, tag_name=tag, body=notes, assets=new[]{new {
             name=asset, size=bytes.Length, browser_download_url=url, digest=digest ?? "sha256:"+Convert.ToHexString(SHA256.HashData(bytes))
             }}
         })) };
@@ -47,6 +47,77 @@ public sealed class ReleaseUpdaterTests : IDisposable
         var package=Package();using var http=new HttpClient(new Handler(r=>{Assert.Equal("api.github.com",r.RequestUri!.Host);return Metadata(package);}));
         var available=await new ReleaseUpdater(http).CheckAsync(new Version(1,2,2));
         Assert.Equal(new Version(1,2,3),available!.Version);Assert.Equal(package.Length,available.Bytes);
+    }
+    [Theory]
+    [InlineData(ReleasePlatform.WindowsX64)]
+    [InlineData(ReleasePlatform.LinuxX64)]
+    public async Task Release_notes_match_the_verified_platform_update(ReleasePlatform platform)
+    {
+        const string body="## Fixes\n- 中文 release notes\n<script>alert('inert')</script>";
+        string asset=platform==ReleasePlatform.WindowsX64?ReleaseUpdater.WindowsAssetName:ReleaseUpdater.AssetName;
+        string url=$"https://github.com/YangZhou91/CodingPlanTracker/releases/download/v1.2.3/{asset}";
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),url:url,asset:asset,notes:body)));
+        var result=await new ReleaseUpdater(http,platform).CheckReleaseAsync(new Version(1,2,2));
+        Assert.Equal(new Version(1,2,3),result.LatestVersion);
+        Assert.Equal("Release notes · v1.2.3",result.NotesTitle);
+        Assert.Equal(body,result.NotesText);
+        Assert.Equal(platform,result.Available!.Platform);
+    }
+    [Theory]
+    [InlineData("1.2.3")]
+    [InlineData("1.3.0")]
+    public async Task Up_to_date_or_newer_local_version_still_shows_latest_published_notes(string current)
+    {
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),notes:"Changes")));
+        var result=await new ReleaseUpdater(http).CheckReleaseAsync(Version.Parse(current));
+        Assert.Null(result.Available);
+        Assert.Equal(new Version(1,2,3),result.LatestVersion);
+        Assert.Equal("Changes",result.NotesText);
+    }
+    [Theory]
+    [InlineData("null")]
+    [InlineData("123")]
+    [InlineData("{}")]
+    [InlineData("\"   \"")]
+    public async Task Optional_or_wrong_type_notes_do_not_block_valid_updates(string value)
+    {
+        using var json=JsonDocument.Parse(value);
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),notes:json.RootElement)));
+        var result=await new ReleaseUpdater(http).CheckReleaseAsync(new Version(1,2,2));
+        Assert.NotNull(result.Available);
+        Assert.Equal("No release notes published.",result.NotesText);
+    }
+    [Fact] public async Task Missing_notes_property_does_not_block_a_valid_update()
+    {
+        using var fixture=Metadata(Package());
+        string data=(await fixture.Content.ReadAsStringAsync()).Replace("\"body\":null,", "");
+        using var http=new HttpClient(new Handler(_=>new(HttpStatusCode.OK){Content=new StringContent(data)}));
+        var result=await new ReleaseUpdater(http).CheckReleaseAsync(new Version(1,2,2));
+        Assert.NotNull(result.Available);
+        Assert.Equal("No release notes published.",result.NotesText);
+    }
+    [Fact] public async Task Long_notes_truncate_without_splitting_unicode()
+    {
+        var body=new string('x',15999)+"😀tail";
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),notes:body)));
+        var result=await new ReleaseUpdater(http).CheckReleaseAsync(new Version(1,2,2));
+        Assert.StartsWith(new string('x',15999)+"\n",result.NotesText);
+        Assert.Contains("truncated",result.NotesText);
+        Assert.DoesNotContain("tail",result.NotesText);
+        Assert.NotNull(result.Available);
+    }
+    [Fact] public async Task Unstable_release_does_not_show_notes()
+    {
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),pre:true,notes:"Prerelease")));
+        var result=await new ReleaseUpdater(http).CheckReleaseAsync(new Version(1,2,2));
+        Assert.Null(result.LatestVersion);
+        Assert.Null(result.Available);
+        Assert.Equal("No stable release found.",result.NotesText);
+    }
+    [Fact] public async Task Notes_do_not_bypass_invalid_asset_metadata()
+    {
+        using var http=new HttpClient(new Handler(_=>Metadata(Package(),digest:"invalid",notes:"Informational only")));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>new ReleaseUpdater(http).CheckReleaseAsync(new Version(1,2,2)));
     }
     [Theory]
     [InlineData("v1.2.2",false)]

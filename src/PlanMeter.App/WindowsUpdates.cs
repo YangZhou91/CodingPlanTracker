@@ -24,7 +24,8 @@ internal static class WindowsUpdates
         }
     }
     internal static bool Supported => RuntimeInformation.ProcessArchitecture == Architecture.X64;
-    internal static ReleaseUpdate? Available {get;private set;}
+    internal static ReleaseCheckResult? LatestCheck {get;private set;}
+    internal static ReleaseUpdate? Available => LatestCheck?.Available;
     internal static event Action? Changed;
     internal static async Task<ReleaseUpdate?> CheckAsync(CancellationToken ct)
     {
@@ -34,10 +35,11 @@ internal static class WindowsUpdates
         await Gate.WaitAsync(timeout.Token);
         try
         {
-            Available=await new ReleaseUpdater(Client,ReleasePlatform.WindowsX64).CheckAsync(Current,timeout.Token);
+            LatestCheck=await new ReleaseUpdater(Client,ReleasePlatform.WindowsX64).CheckReleaseAsync(Current,timeout.Token);
             Changed?.Invoke();
             return Available;
         }
+        catch { LatestCheck=null; Changed?.Invoke(); throw; }
         finally{Gate.Release();}
     }
     internal static async Task InstallAndStartAsync(ReleaseUpdate update,CancellationToken ct)

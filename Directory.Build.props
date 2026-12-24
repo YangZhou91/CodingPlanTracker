@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <!-- Focus-safe topmost recovery; release tags must match. -->
-    <Version>1.7.1</Version>
+    <!-- Release notes on the Updates page; release tags must match. -->
+    <Version>1.8.0</Version>
   </PropertyGroup>
 </Project>
