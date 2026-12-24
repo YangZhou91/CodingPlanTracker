@@ -120,7 +120,8 @@ internal sealed class WidgetWindow : Window
     private SettingsWindow? _settings;
     private readonly DesktopUpdates _updates = new();
     private readonly CancellationTokenSource _updateClose = new();
-    private ReleaseUpdate? _available;
+    private ReleaseCheckResult? _latestCheck;
+    internal event Action? ReleaseChecked;
     private readonly Button _updateButton = new() { Content="Update", IsVisible=false, Padding=new Thickness(6,2) };
     internal int RowCount => _rows.Children.Count;
 
@@ -212,16 +213,22 @@ internal sealed class WidgetWindow : Window
 
     internal async Task<ReleaseUpdate?> CheckUpdateAsync(CancellationToken ct)
     {
-        if (_runtime.Mock)
+        try
         {
-            // Synthetic higher version for smoke, no network and no install.
-            _available = new ReleaseUpdate(new Version(99,0,0),new Uri("https://github.com/YangZhou91/CodingPlanTracker/releases/download/v99.0.0/PlanMeter-linux-x64.zip"),1,new string('0',64));
+            if (_runtime.Mock)
+            {
+                // Synthetic higher version for smoke, no network and no install.
+                var update = new ReleaseUpdate(new Version(99,0,0),new Uri("https://github.com/YangZhou91/CodingPlanTracker/releases/download/v99.0.0/PlanMeter-linux-x64.zip"),1,new string('0',64));
+                _latestCheck = new(update.Version, "Synthetic release notes\n- Updates page preview.", update);
+            }
+            else _latestCheck = await _updates.CheckAsync(ct);
+            return Available;
         }
-        else _available = await _updates.CheckAsync(ct);
-        _updateButton.IsVisible = _available is not null;
-        return _available;
+        catch { _latestCheck=null; throw; }
+        finally { _updateButton.IsVisible=Available is not null; ReleaseChecked?.Invoke(); }
     }
-    internal ReleaseUpdate? Available => _available;
+    internal ReleaseCheckResult? LatestCheck => _latestCheck;
+    internal ReleaseUpdate? Available => _latestCheck?.Available;
     internal async Task InstallUpdateAsync(ReleaseUpdate release, CancellationToken ct)
     {
         if (_runtime.Mock) throw new InvalidOperationException("Mock mode cannot install.");
@@ -340,7 +347,12 @@ internal sealed class SettingsWindow : Window
         if(_testKey is null)throw new InvalidOperationException("Key editor unavailable.");
         await _testKey();
         if (_testCommandCodeKey is null) throw new InvalidOperationException("Command Code key editor unavailable.");
-        await _testCommandCodeKey();SelectPageForSmoke(SettingsPage.Providers);
+        await _testCommandCodeKey();
+        SelectPageForSmoke(SettingsPage.Updates);
+        if (_releaseNotesTitleForSmoke?.Text != "Release notes · v99.0.0" ||
+            _releaseNotesTextForSmoke?.Text != "Synthetic release notes\n- Updates page preview.")
+            throw new InvalidOperationException("Release notes not rendered in Updates.");
+        SelectPageForSmoke(SettingsPage.Providers);
     }
     private void SelectPage(SettingsPage page)
     {
@@ -432,37 +444,54 @@ internal sealed class SettingsWindow : Window
         }
     }
 
+    private TextBlock? _releaseNotesTitleForSmoke, _releaseNotesTextForSmoke;
     private void AddUpdates(WidgetWindow widget)
     {
         var group=new StackPanel{Spacing=12};group.Children.Add(Label("Current version",12,muted:true));group.Children.Add(Label($"Version {DesktopUpdates.Current.ToString(3)}",28,true));
         var row = new StackPanel { Orientation=Orientation.Horizontal, Spacing=6 };
         var check=Btn("Check for updates",true);
-        var install=Btn("Install and restart");install.IsEnabled=widget.Available is not null && !_runtime.Mock;
-        var status = new TextBlock { Text=widget.Available is { } a ? $"Version {a.Version} available" : "Check GitHub Releases", TextWrapping=TextWrapping.Wrap };
-        ReleaseUpdate? available=widget.Available;
+        var install=Btn("Install and restart");
+        var status=Label("");
+        var notesTitle=Label("Release notes",16,true);
+        var notesText=Label("Check for updates to load release notes.");
+        if (_runtime.Mock) { _releaseNotesTitleForSmoke=notesTitle; _releaseNotesTextForSmoke=notesText; }
+        bool installing=false, checking=false;
+        void Render()
+        {
+            if(installing||checking)return;
+            var latest=widget.LatestCheck;
+            install.IsEnabled=latest?.Available is not null && !_runtime.Mock;
+            status.Text=latest?.Available is { } update ? $"Version {update.Version} available" :
+                latest is not null ? "No newer stable release." : "Check GitHub Releases";
+            notesTitle.Text=latest?.NotesTitle ?? "Release notes";
+            notesText.Text=latest?.NotesText ?? "Check for updates to load release notes.";
+        }
+        Render();
+        widget.ReleaseChecked+=Render;Closed+=(_,_)=>widget.ReleaseChecked-=Render;
         check.IsEnabled=DesktopUpdates.Supported;
         check.Click += async (_,_) =>
         {
-            check.IsEnabled=false; install.IsEnabled=false; status.Text="Checking…";
+            checking=true;check.IsEnabled=false;install.IsEnabled=false;status.Text="Checking…";
+            notesTitle.Text="Release notes";notesText.Text="Loading release notes…";
             try
             {
-                available=await widget.CheckUpdateAsync(_close.Token);
-                status.Text=available is null ? "No newer stable release." : $"Version {available.Version} available";
-                install.IsEnabled=available is not null && !_runtime.Mock;
+                await widget.CheckUpdateAsync(_close.Token);
+                checking=false;Render();
             }
-            catch { status.Text="Unable to verify latest release. Try again later."; }
-            finally { check.IsEnabled=true; }
+            catch { status.Text="Unable to verify latest release. Try again later.";notesText.Text="Unable to load release notes. Try again later."; }
+            finally { checking=false;check.IsEnabled=DesktopUpdates.Supported; }
         };
         install.Click += async (_,_) =>
         {
-            if (available is null || _runtime.Mock) return;
-            check.IsEnabled=false; install.IsEnabled=false; status.Text="Downloading and validating…";
+            if (widget.Available is not { } available || _runtime.Mock) return;
+            installing=true;check.IsEnabled=false;install.IsEnabled=false;status.Text="Downloading and validating…";
             try { await widget.InstallUpdateAsync(available,_close.Token); }
-            catch { status.Text="Update failed. Existing version remains installed."; check.IsEnabled=true; install.IsEnabled=true; }
+            catch { installing=false;status.Text="Update failed. Existing version remains installed.";check.IsEnabled=DesktopUpdates.Supported;install.IsEnabled=widget.Available is not null; }
         };
         row.Children.Add(check); row.Children.Add(install);
         var releases=Btn("GitHub Releases ↗");releases.Click+=(_,_)=>{try{Process.Start(new ProcessStartInfo("https://github.com/YangZhou91/CodingPlanTracker/releases"){UseShellExecute=true});}catch{status.Text="Could not open GitHub Releases.";}};row.Children.Add(releases);
         group.Children.Add(row);group.Children.Add(status);_root.Children.Add(Card(group));
+        var notes=new StackPanel{Spacing=8};notes.Children.Add(notesTitle);notes.Children.Add(notesText);_root.Children.Add(Card(notes));
         var behavior=new StackPanel{Spacing=8};behavior.Children.Add(Label("Update behavior",16,true));behavior.Children.Add(Label("Stable releases",13,true));behavior.Children.Add(Label("A new version can be downloaded, checked and installed when you choose. Your settings and authorization stay intact.",12,muted:true));_root.Children.Add(Card(behavior));
     }
 

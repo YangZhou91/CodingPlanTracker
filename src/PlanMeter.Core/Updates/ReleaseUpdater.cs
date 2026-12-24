@@ -8,6 +8,13 @@ namespace PlanMeter.Core.Updates;
 
 public enum ReleasePlatform { LinuxX64, WindowsX64 }
 public sealed record ReleaseUpdate(Version Version, Uri DownloadUrl, long Bytes, string Sha256, ReleasePlatform Platform = ReleasePlatform.LinuxX64);
+/// <summary>Latest stable release notes are informational only; the installable update remains separately validated.</summary>
+public sealed record ReleaseCheckResult(Version? LatestVersion, string Notes, ReleaseUpdate? Available)
+{
+    public string NotesTitle => LatestVersion is { } version ? $"Release notes · v{version.ToString(3)}" : "Release notes";
+    public string NotesText => LatestVersion is null ? "No stable release found." :
+        string.IsNullOrWhiteSpace(Notes) ? "No release notes published." : Notes;
+}
 public sealed record InstalledUpdate(Version Version, string Executable);
 
 /// <summary>Explicit release checks use a separate unauthenticated HTTP client. Provider tokens never enter this path.</summary>
@@ -35,19 +42,26 @@ public sealed class ReleaseUpdater(HttpClient client, ReleasePlatform platform =
     }
 
     public async Task<ReleaseUpdate?> CheckAsync(Version current, CancellationToken ct = default)
+        => (await CheckReleaseAsync(current, ct)).Available;
+
+    public async Task<ReleaseCheckResult> CheckReleaseAsync(Version current, CancellationToken ct = default)
     {
         using var request = Request(Latest);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        if (response.StatusCode == HttpStatusCode.NotFound) return new(null, "", null);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
         using var memory = new MemoryStream();
         await CopyBounded(stream, memory, 2 * 1024 * 1024, ct);
         using var json = JsonDocument.Parse(memory.ToArray());
         var root = json.RootElement;
-        if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean()) return null;
+        if (root.GetProperty("draft").GetBoolean() || root.GetProperty("prerelease").GetBoolean()) return new(null, "", null);
         string? tag = root.GetProperty("tag_name").GetString();
-        if (!ParseStableTag(tag, out var version) || version <= current) return null;
+        if (!ParseStableTag(tag, out var version)) return new(null, "", null);
+        // GitHub release bodies can be absent, null, or malformed; notes must never
+        // make otherwise valid package metadata unusable. Treat remote text as inert.
+        string notes = ReadNotes(root);
+        if (version <= current) return new(version, notes, null);
         var asset = root.GetProperty("assets").EnumerateArray().SingleOrDefault(a => a.GetProperty("name").GetString() == PlatformAsset);
         if (asset.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException("New release has no matching platform package.");
         long size = asset.GetProperty("size").GetInt64();
@@ -56,7 +70,17 @@ public sealed class ReleaseUpdater(HttpClient client, ReleasePlatform platform =
         if (size <= 0 || size > MaxArchive || digest is null || !Regex.IsMatch(digest, @"^sha256:[a-fA-F0-9]{64}$")
             || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || !ExpectedUrl(uri, tag!))
             throw new InvalidDataException("Release package metadata could not be validated.");
-        return new(version, uri, size, digest[7..], platform);
+        return new(version, notes, new(version, uri, size, digest[7..], platform));
+    }
+
+    private static string ReadNotes(JsonElement root)
+    {
+        if (!root.TryGetProperty("body", out var body) || body.ValueKind != JsonValueKind.String) return "";
+        string text = (body.GetString() ?? "").Trim();
+        const int max = 16000;
+        if (text.Length <= max) return text;
+        int end = char.IsHighSurrogate(text[max - 1]) ? max - 1 : max;
+        return text[..end] + "\n\n[…truncated. See GitHub Releases for the full notes.]";
     }
 
     /// <summary>Never overwrites an install and never touches the shared configuration directory.</summary>

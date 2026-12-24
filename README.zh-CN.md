@@ -109,7 +109,7 @@ dotnet publish src/PlanMeter.Linux -c Release -r linux-x64 --self-contained true
 
 ### 桌面自动更新
 
-Windows 和 Linux 桌面端启动时，以及运行期间每六小时检查 GitHub 最新稳定发行版；也可以在设置中手动选择 **Check for updates**。只有新版本提供对应平台资产及 GitHub SHA-256 摘要时才会提示更新。点击 **Install and restart**，应用将下载、校验并暂存到新的用户目录版本，在当前实例退出后启动。无需 sudo，不会覆盖运行中的程序，不会向 GitHub 发送服务商凭据。设置与 Secret Service 密钥环独立保留；失败时会清理临时文件。旧版本二进制文件会保留，可以用 `--no-update` 启动旧版而不进行托管版本重定向。
+Windows 和 Linux 桌面端启动时，以及运行期间每六小时检查 GitHub 最新稳定发行版；也可以在设置中手动选择 **Check for updates**。Updates 页面显示最新稳定版本及 GitHub Release Notes，即使当前版本已是最新也可以查看；更新说明以文本呈现，完整格式请点击 GitHub Releases。只有新版本提供对应平台资产及 GitHub SHA-256 摘要时才会提示更新。点击 **Install and restart**，应用将下载、校验并暂存到新的用户目录版本，在当前实例退出后启动。无需 sudo，不会覆盖运行中的程序，不会向 GitHub 发送服务商凭据。设置与 Secret Service 密钥环独立保留；失败时会清理临时文件。旧版本二进制文件会保留，可以用 `--no-update` 启动旧版而不进行托管版本重定向。
 
 更新器支持 Linux x64 ZIP 和 Windows x64 单文件 EXE，仅选用对应平台资产。Linux 已通过隔离安装包启动验证，Windows 原生行为需要在 Windows 上验收。必须使用真实标签发布的安装包；Linux 模拟模式不会安装或访问 GitHub。Windows 与 Linux 的标签触发流水线要求标签版本与 Directory.Build.props 中的中央版本一致，并上传便携版 `PlanMeter.exe`、`PlanMeter-linux-x64.zip` 及 Windows Setup、Debian 安装包。
 
